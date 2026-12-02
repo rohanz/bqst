@@ -85,14 +85,14 @@ Cream/Grit/EQ checks compare the first nine scenarios only
 only. The single-model Grit change in 1.3.1 changes only scenario 8 (formerly Legacy).
 Scenarios 1–7 and 9 remain byte-identical to 1.3.0 (1.3.1–1.3.3 full render SHA-256
 `bbd7d81b8d461e764326d9cbbe1d79493ddad0554054a3d64a5741f779a3157c`). Removing the Vintage
-fade-in (unreleased, after 1.3.3) changes only the two Vintage scenarios, 2 and 8, and only
+fade-in (1.4.0) changes only the two Vintage scenarios, 2 and 8, and only
 at start-up: every scenario starts with the Drive smoother at 0 ramping to its target over
 20 ms, and while Drive is below 6 dB Vintage is now at full strength instead of ramped.
 Scenario 2 (Cream 12 dB) differs for its first 11.8 ms; scenario 8 (Grit 12/6 dB) differs
 for its first 430 ms, peak 0.0073 in the ramp and under 1.3e-5 after 20 ms, because the
 differing Vintage history decays out through Grit's 5 Hz DC blocker. Everything after that,
 and scenarios 1, 3–7 and 9 entirely, is byte-identical. Adding bloom left scenarios 1–9
-byte-identical. Refitting Grit's Autogain table from program material (unreleased) changes
+byte-identical. Refitting Grit's Autogain table from program material (1.4.0) changes
 only the three Grit scenarios, 4, 8 and 9 (all Autogain on); scenarios 1–3, 5–7 and 10–14
 are byte-identical. Native arm64 Release, Apple clang 21: SHA-256 of scenarios 1–9
 `e104fb6719335c54460dff0c6102b3c91d49fa755396ea96f62dcb9644a5bef4` (before the refit

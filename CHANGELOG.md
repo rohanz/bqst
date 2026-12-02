@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
 - New saturation type, bloom: valve-style saturation, from gentle warmth to heavy drive. The
   type switch now steps cream, grit, bloom; it still sets both sides at once. With Autogain on
