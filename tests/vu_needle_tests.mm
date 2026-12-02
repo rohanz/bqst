@@ -186,6 +186,14 @@ void switchAccessibility(BqtAudioProcessor& processor)
     {
         auto* control = dynamic_cast<BqtSwitch*>(child);
         if (control == nullptr) continue;
+        if (control->getTitle() == "compare")
+        {
+            // A / B is not a parameter (tests/compare_tests.cpp covers its behaviour); only its accessible titles here.
+            check(control->getHalf(0).getAccessibilityHandler()->getTitle() == "Compare slot A"
+                      && control->getHalf(1).getAccessibilityHandler()->getTitle() == "Compare slot B",
+                  "the compare switch halves have accessible titles");
+            continue;
+        }
         ++switches;
         const auto isEq = control->getTitle() == "eq mode";
         auto* parameter = processor.state().getParameter(isEq ? "eqMode" : "satMode");

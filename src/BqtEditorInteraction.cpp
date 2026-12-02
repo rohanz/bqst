@@ -13,6 +13,8 @@ void BqtAudioProcessorEditor::timerCallback()
 {
     bqt::FrameLog::Scope timerTiming(frameLog.get(), false);
     refreshSatTypeDisplay();
+    forgetHistoryIfRestored();
+    refreshCompareDisplay();
     // Picks up link changes from host automation, preset loads and state restore; a click on a
     // link button also calls this directly.
     updateLinkedAttachments();
@@ -358,6 +360,44 @@ void BqtAudioProcessorEditor::toggleSatTypeBothSides(juce::Button&)
     finishUndoableEdit();
 
     refreshSatTypeDisplay();
+}
+
+// A/B: a switch writes the chosen slot's values as ordinary parameter changes (only those that
+// differ, each its own host gesture, like an undo step). Switch and copy are one undo step each; a
+// mouse click already opened the capture in mouseDown, so beginUndoableEdit is a no-op then.
+void BqtAudioProcessorEditor::selectCompareSlot(int slot)
+{
+    endLinkedMirrorGestures();
+    beginUndoableEdit();
+    {
+        // Writes drive the sliders through their attachments: fence the link mirror like a preset load.
+        const juce::ScopedValueSetter<bool> scopedMirror(isMirroringLinkedControl, true);
+        audioProcessor.compare().select(slot);
+    }
+    finishUndoableEdit();
+
+    inputTrimCompensationStart = inputTrim.getValue();
+    for (size_t side = 0; side < sideControls.size(); ++side)
+        outputTrimCompensationStart[side] = sideControls[side].outputTrim.getValue();
+    refreshCompareDisplay();
+}
+
+void BqtAudioProcessorEditor::copyCompareSlot()
+{
+    beginUndoableEdit();
+    audioProcessor.compare().copyToOther();
+    finishUndoableEdit();
+    refreshCompareDisplay();
+}
+
+// Polled from the timer too: a state restore or undo can change the selected slot.
+void BqtAudioProcessorEditor::refreshCompareDisplay()
+{
+    const auto selected = audioProcessor.compare().selected();
+    compareSwitch.setSelected(selected);
+    compareCopy.setButtonText(bqt::editor::compareCopyText(selected)); // repaints only on a change
+    compareCopy.setTitle(bqt::editor::compareCopyTitle(selected));
+    compareCopy.getProperties().set("bqtHelpText", bqt::editor::compareCopyHelp(selected));
 }
 
 void BqtAudioProcessorEditor::commitMirroredSteppedFrequency(juce::Slider& slider)
@@ -773,8 +813,17 @@ void BqtAudioProcessorEditor::hideReadout()
     readoutBubble.setVisible(false);
 }
 
+// A host state restore since the history was last used leaves every step stale (see
+// EditHistory::followRestoreGeneration): clear it, and drop a capture opened before the restore.
+void BqtAudioProcessorEditor::forgetHistoryIfRestored()
+{
+    if (editHistory.followRestoreGeneration(audioProcessor.compare().restoreGeneration()))
+        cancelUndoableEdit();
+}
+
 void BqtAudioProcessorEditor::beginUndoableEdit()
 {
+    forgetHistoryIfRestored();
     if (restoringPluginEditState || undoCaptureActive)
         return;
 
@@ -784,43 +833,30 @@ void BqtAudioProcessorEditor::beginUndoableEdit()
 
 void BqtAudioProcessorEditor::finishUndoableEdit()
 {
+    forgetHistoryIfRestored();
     if (! undoCaptureActive)
         return;
 
     undoCaptureActive = false;
-    const auto nextState = capturePluginEditState();
-
-    if (! bqt::editor::snapshotsMatch(pendingUndoState, nextState))
-    {
-        undoStack.push_back(pendingUndoState);
-        redoStack.clear();
-
-        constexpr size_t maxUndoSteps = 64;
-        if (undoStack.size() > maxUndoSteps)
-            undoStack.erase(undoStack.begin());
-    }
-
-    pendingUndoState.clear();
+    editHistory.record(std::move(pendingUndoState), capturePluginEditState());
+    pendingUndoState = {};
 }
 
 void BqtAudioProcessorEditor::cancelUndoableEdit()
 {
     undoCaptureActive = false;
-    pendingUndoState.clear();
+    pendingUndoState = {};
 }
 
 bool BqtAudioProcessorEditor::undoLastPluginEdit()
 {
     finishUndoableEdit();
 
-    if (undoStack.empty())
+    const auto previousState = editHistory.undo(capturePluginEditState());
+    if (! previousState)
         return false;
 
-    const auto currentState = capturePluginEditState();
-    auto previousState = undoStack.back();
-    undoStack.pop_back();
-    redoStack.push_back(currentState);
-    restorePluginEditState(previousState);
+    restorePluginEditState(*previousState, editHistory.generation());
     return true;
 }
 
@@ -828,47 +864,68 @@ bool BqtAudioProcessorEditor::redoLastPluginEdit()
 {
     finishUndoableEdit();
 
-    if (redoStack.empty())
+    const auto nextState = editHistory.redo(capturePluginEditState());
+    if (! nextState)
         return false;
 
-    const auto currentState = capturePluginEditState();
-    auto nextState = redoStack.back();
-    redoStack.pop_back();
-    undoStack.push_back(currentState);
-    restorePluginEditState(nextState);
+    restorePluginEditState(*nextState, editHistory.generation());
     return true;
 }
 
-bqt::editor::ParameterSnapshot BqtAudioProcessorEditor::capturePluginEditState() const
+bqt::editor::EditState BqtAudioProcessorEditor::capturePluginEditState() const
 {
-    bqt::editor::ParameterSnapshot snapshot;
-    snapshot.reserve(static_cast<size_t>(undoableParameterIds.size()));
+    bqt::editor::EditState state;
+    state.parameters.reserve(static_cast<size_t>(undoableParameterIds.size()));
 
     for (const auto& id : undoableParameterIds)
         if (auto* parameter = audioProcessor.state().getParameter(id))
-            snapshot.emplace_back(id, parameter->getValue());
+            state.parameters.emplace_back(id, parameter->getValue());
 
-    return snapshot;
+    state.compare = audioProcessor.compare().frame();
+    return state;
 }
 
-void BqtAudioProcessorEditor::restorePluginEditState(const bqt::editor::ParameterSnapshot& snapshot)
+void BqtAudioProcessorEditor::restorePluginEditState(const bqt::editor::EditState& state, std::uint32_t generation)
 {
+    // `generation`: the restore the history entry belongs to. If a host restore has landed since, the entry
+    // describes a sound that is gone: leave the restored sound and slots alone (the timer then clears the history).
+    if (audioProcessor.compare().seededRestoreGeneration() != generation)
+        return;
+
     const juce::ScopedValueSetter<bool> scopedRestore(restoringPluginEditState, true);
     const juce::ScopedValueSetter<bool> scopedMirror(isMirroringLinkedControl, true);
 
     endLinkedMirrorGestures();
 
+    // Undoing or redoing an A/B switch sounds like the switch: one short fade, the old sound held while it fades
+    // out, the complete new one at its bottom (the writes below happen inside the recall).
+    const auto current = capturePluginEditState();
+    const auto changed = bqt::editor::changedSnapshotEntries(state.parameters, current.parameters);
+    std::optional<bqt::CompareSlots::Recall> recall;
+    if (state.compare.selected != current.compare.selected && ! changed.empty())
+        recall.emplace(audioProcessor.compare());
+
     // Only what the step changed: rewriting every parameter sent the host a gesture (and an
-    // automation write) for each untouched control.
-    for (const auto& [id, value] : bqt::editor::changedSnapshotEntries(snapshot, capturePluginEditState()))
+    // automation write) for each untouched control. A host restore that lands meanwhile wins: stop writing.
+    for (const auto& [id, value] : changed)
     {
+        if (audioProcessor.compare().restoreGeneration() != generation)
+            break;
         if (auto* parameter = audioProcessor.state().getParameter(id))
         {
             parameter->beginChangeGesture();
-            parameter->setValueNotifyingHost(value);
+            // The host may restore from its gesture callback: then this write is stale too.
+            if (audioProcessor.compare().restoreGeneration() == generation)
+                parameter->setValueNotifyingHost(value);
             parameter->endChangeGesture();
         }
     }
+
+    recall.reset(); // every write done: the audio thread may land the recalled sound
+
+    // A/B bookkeeping only (the selected slot is the parameters just written).
+    audioProcessor.compare().restoreFrame(state.compare, generation);
+    refreshCompareDisplay();
 
     inputTrimCompensationStart = inputTrim.getValue();
     for (size_t index = 0; index < sideControls.size(); ++index)

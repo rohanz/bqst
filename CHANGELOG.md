@@ -8,6 +8,10 @@
   mastering-level material, so quieter input comes out somewhat louder as Drive rises. Drive 0
   is still a clean bypass, Vintage works with bloom too, and two factory presets (Bloom Warmth,
   Bloom Bus Drive) show it off. Sessions and presets from earlier versions load unchanged.
+- A / B compare in the top bar: two versions of the sound, a click to switch between them and
+  a > b (or b > a) to copy the one you hear to the other. Each switch is a very short fade
+  out and back in, and each switch or copy is one undo step. The versions hold what a preset
+  holds and are not saved with the session; sessions, presets and automation are unchanged.
 - Vintage now applies its full top rounding whenever it is on, at any Drive including 0,
   instead of fading in over the first 6 dB of Drive, so the tone no longer shifts as Drive
   leaves 0. Sessions using Vintage below 6 dB of Drive sound slightly darker. Everything

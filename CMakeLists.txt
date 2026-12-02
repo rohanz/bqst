@@ -118,6 +118,7 @@ target_sources(BQST
         src/BqtDsp.h
         src/BqtParameterIds.h
         src/BqtEditorLogic.h
+        src/BqtCompareSlots.h
 )
 
 target_compile_definitions(BQST
@@ -226,6 +227,7 @@ if (BQST_BUILD_TESTS)
             tests/chain_tests.cpp
             tests/grit_precision_tests.cpp
             tests/tube_tests.cpp
+            tests/compare_tests.cpp
             tests/drive_sweep_tests.cpp
             src/PluginProcessor.cpp
             src/BqtParameterLayout.cpp

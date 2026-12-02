@@ -9,6 +9,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
 
+#include "BqtCompareSlots.h"
 #include "BqtDsp.h"
 #include "BqtLegacyGrit.h"
 #include "BqtMetering.h"
@@ -66,6 +67,8 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
     juce::AudioProcessorValueTreeState& state() { return parameters; }
+    // A/B compare slots (message thread). Live with the processor so they survive the editor closing.
+    bqt::CompareSlots& compare() { return compareSlots; }
     // Physical needle deflection relative to 0 VU (1.0 = -18 dBFS RMS sine).
     float getMeterLevel(int sideIndex) const;
 
@@ -133,6 +136,10 @@ private:
         // Active oversampler (-1 = off). A factor change swaps in an oversampler with zero state
         // and a different latency, so it is adopted at the bottom of the fade like the rest.
         int oversamplingIndex = -1;
+        // A/B recalls begun so far, as last seen by refreshParameterView (CompareSlots::recallCount). A switch always
+        // goes through the fade, the old sound is held while it fades out, and the complete recalled sound lands at
+        // its bottom instead of ramping (see landRecalledSound).
+        std::uint32_t recall = 0;
 
         bool operator==(const StructuralConfig& other) const
         {
@@ -140,7 +147,8 @@ private:
                 && eqBypassed == other.eqBypassed && satBypassed == other.satBypassed
                 && vintage == other.vintage && satType == other.satType
                 && lowFreq == other.lowFreq && highFreq == other.highFreq
-                && oversamplingIndex == other.oversamplingIndex;
+                && oversamplingIndex == other.oversamplingIndex
+                && recall == other.recall;
         }
         bool operator!=(const StructuralConfig& other) const { return ! (*this == other); }
     };
@@ -152,6 +160,9 @@ private:
     void advanceStructuralTransition(double hostSampleRate);
     void applyStructuralTransitionGain(float* left, float* right, int numSamples);
     int samplesUntilFadeBottom() const;
+    // A/B: samples the musical parameters into parameterView, once per sub-block; see parameterView.
+    void refreshParameterView();
+    void showParameterView(const float* values);
 
     void updateFilters();
     void updateSaturationToneFilters();
@@ -176,6 +187,7 @@ private:
 
 
     juce::AudioProcessorValueTreeState parameters;
+    bqt::CompareSlots compareSlots { parameters };
     std::array<SideFilters, 2> filters;
     // Cream's model (tone shaping, colour ramp and DC blocker are internal), one per side.
     std::array<bqt::CreamModel, 2> creamModels;
@@ -216,6 +228,12 @@ private:
     StructuralTransition structuralTransition = StructuralTransition::idle;
     float structuralGain = 1.0f;
     float structuralStep = 1.0f;
+    // Set at the bottom of a fade that adopts an A/B switch: the next sub-block sets every smoother to its new
+    // target at once (no 20 ms glide from the old slot's values while fading back in), then clears it.
+    bool landRecalledSound = false;
+    // A/B: at the bottom of a recall fade whose recall is not yet committed (the message thread is still writing):
+    // the fade holds there, silent, until it is, instead of adopting a partial sound.
+    bool recallHolding = false;
     std::atomic<int> currentLatencySamples { 0 };
     std::atomic<bool> latencyNeedsReporting { false };
 
@@ -244,7 +262,24 @@ private:
         std::atomic<float>* eqLink = nullptr;
         std::atomic<float>* satLink = nullptr;
         std::atomic<float>* satTube = nullptr;
-    } paramPtrs;
+    };
+    // What the DSP reads. The musical parameters (the A/B slot set: everything except bypass, oversampling and the
+    // stage bypasses) point into parameterView, the workflow ones at the live parameters.
+    ParameterPointers paramPtrs;
+
+    // A/B: the musical parameters as the audio thread sees them, sampled once per sub-block by refreshParameterView.
+    // Outside an A/B recall that is just the live values. While a recall is in progress (begun, not yet adopted) the
+    // view holds the last values sampled before it began, so the old sound fades out unchanged, and the complete
+    // recalled values are taken only at the bottom of the fade, once the recall is committed (CompareSlots::Recall).
+    // Fixed size, filled in cacheParameterPointers; nothing here allocates or locks.
+    static constexpr size_t maxViewedParameters = 40;
+    std::array<std::atomic<float>*, maxViewedParameters> viewSources {};
+    std::array<std::atomic<float>, maxViewedParameters> parameterView;
+    std::array<float, maxViewedParameters> freshView {};
+    std::array<float, maxViewedParameters> heldView {}; // last values sampled with no recall in progress
+    size_t numViewed = 0;
+    std::uint32_t recallSeen = 0;    // CompareSlots::recallCount() as of the last refresh
+    bool recallCommitted = true;     // the seen recall's writes were all complete when freshView was sampled
 
     // Linking happens here rather than in the editor: while a group is linked, side B reads side
     // A's parameters for it and its own are ignored. So a linked knob move writes one parameter

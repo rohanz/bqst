@@ -41,6 +41,8 @@ BqtAudioProcessorEditor::BqtAudioProcessorEditor(BqtAudioProcessor& p)
     addAndMakeVisible(presetPrevious);
     addAndMakeVisible(presetNext);
     addAndMakeVisible(presetSave);
+    addAndMakeVisible(compareSwitch);
+    addAndMakeVisible(compareCopy);
     addAndMakeVisible(presetMenuButton);
     addAndMakeVisible(aboutButton);
     addAndMakeVisible(autoGain);
@@ -62,6 +64,10 @@ BqtAudioProcessorEditor::BqtAudioProcessorEditor(BqtAudioProcessor& p)
     presetMenuButton.setButtonText("Default");
     presetNext.setButtonText(">");
     presetSave.setButtonText("save");
+    compareCopy.setButtonText("a > b");
+    compareSwitch.setTitle("compare");
+    compareSwitch.getHalf(0).setTitle("Compare slot A");
+    compareSwitch.getHalf(1).setTitle("Compare slot B");
     aboutButton.setButtonText("about");
     autoGain.setButtonText("autogain");
     // The "eq" and "sat" captions name each group, so the link buttons say only "link".
@@ -88,6 +94,8 @@ BqtAudioProcessorEditor::BqtAudioProcessorEditor(BqtAudioProcessor& p)
     setTopBarHelp(presetNext, "Loads the next preset.");
     setTopBarHelp(presetSave, "Saves the current settings as a user preset.");
     setTopBarHelp(aboutButton, "Version and credits.");
+    setTopBarHelp(compareSwitch, "Compares two settings. Each keeps its own edits.");
+    setTopBarHelp(compareCopy, bqt::editor::compareCopyHelp(0));
     setTopBarHelp(inputTrim, "Adjusts level before the EQ and saturation. Control-drag compensates output trim.");
     setTopBarHelp(eqMode, "Chooses whether the EQ controls process left/right or mid/side.");
     setTopBarHelp(eqLink, "Links the two EQ sides: R/S follows L/M. Turn off to edit one side.");
@@ -101,7 +109,7 @@ BqtAudioProcessorEditor::BqtAudioProcessorEditor(BqtAudioProcessor& p)
 
     for (auto* button : { &autoGain, &eqLink, &satLink, &bypass })
         button->getProperties().set("bqtPushButton", true);
-    for (auto* button : { &presetPrevious, &presetMenuButton, &presetNext, &presetSave })
+    for (auto* button : { &presetPrevious, &presetMenuButton, &presetNext, &presetSave, &compareCopy })
         button->getProperties().set("bqtPushButton", true);
     aboutButton.getProperties().set("bqtPushButton", true);
 
@@ -111,11 +119,12 @@ BqtAudioProcessorEditor::BqtAudioProcessorEditor(BqtAudioProcessor& p)
                            static_cast<juce::Component*>(&autoGain), static_cast<juce::Component*>(&eqLink),
                            static_cast<juce::Component*>(&satLink), static_cast<juce::Component*>(&eqMode),
                            static_cast<juce::Component*>(&satMode), static_cast<juce::Component*>(&osRealtime),
-                           static_cast<juce::Component*>(&osRender) })
+                           static_cast<juce::Component*>(&osRender), static_cast<juce::Component*>(&compareSwitch),
+                           static_cast<juce::Component*>(&compareCopy) })
         control->getProperties().set("bqtFlatBar", true);
     presetMenuButton.getProperties().set("bqtDropdown", true);
     // Action buttons never latch; only the parameter toggles show an on state.
-    for (auto* button : { &presetPrevious, &presetMenuButton, &presetNext, &presetSave, &aboutButton })
+    for (auto* button : { &presetPrevious, &presetMenuButton, &presetNext, &presetSave, &aboutButton, &compareCopy })
         button->setClickingTogglesState(false);
 
     presetPrevious.onClick = [this] { selectRelativePreset(-1); };
@@ -123,6 +132,9 @@ BqtAudioProcessorEditor::BqtAudioProcessorEditor(BqtAudioProcessor& p)
     presetNext.onClick = [this] { selectRelativePreset(1); };
     presetSave.onClick = [this] { saveUserPreset(); };
     aboutButton.onClick = [this] { showAboutPanel(); };
+    compareSwitch.onSelect = [this](int slot) { selectCompareSlot(slot); };
+    compareCopy.onClick = [this] { copyCompareSlot(); };
+    refreshCompareDisplay();
     aboutPanel.onClose = [this] { hideAboutPanel(); };
 
     setResizable(true, true);

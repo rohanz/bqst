@@ -22,6 +22,7 @@
 int runGritPrecisionTests();
 int runTubeTests();
 int runDriveSweepTests();
+int runCompareTests();
 
 namespace
 {
@@ -1633,6 +1634,7 @@ int main()
     runLinkTests();
     failures += runGritPrecisionTests();
     failures += runTubeTests();
+    failures += runCompareTests();
     failures += runDriveSweepTests();
 
     if (failures == 0)

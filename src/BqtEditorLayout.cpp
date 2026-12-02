@@ -398,6 +398,7 @@ void BqtAudioProcessorEditor::resized()
     for (auto* component : { static_cast<juce::Component*>(&rackComponent),
                              static_cast<juce::Component*>(&presetPrevious), static_cast<juce::Component*>(&presetMenuButton),
                              static_cast<juce::Component*>(&presetNext), static_cast<juce::Component*>(&presetSave),
+                             static_cast<juce::Component*>(&compareSwitch), static_cast<juce::Component*>(&compareCopy),
                              static_cast<juce::Component*>(&aboutButton),
                              static_cast<juce::Component*>(&inputTrimLabel), static_cast<juce::Component*>(&inputTrim),
                              static_cast<juce::Component*>(&eqCaption), static_cast<juce::Component*>(&satCaption),
@@ -432,7 +433,9 @@ void BqtAudioProcessorEditor::resized()
     placeLeft(presetPrevious, 30, pairGap);
     placeLeft(presetMenuButton, 200, pairGap);
     placeLeft(presetNext, 30, pairGap);
-    placeLeft(presetSave, 56, 0);
+    placeLeft(presetSave, 56, 16);
+    placeLeft(compareSwitch, 64, pairGap); // a | b
+    placeLeft(compareCopy, 52, 0);          // a > b
     aboutButton.setBounds(presetRow.removeFromRight(68));
     presetRow.removeFromRight(8);
     bypass.setBounds(presetRow.removeFromRight(80));

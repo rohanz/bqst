@@ -94,6 +94,10 @@ void BqtAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
                 }
 
     parameters.replaceState(juce::ValueTree::fromXml(*xml));
+    // A/B is a working comparison, not saved: the restored sound fills both slots, A selected. Taken here, right
+    // after the restore (any thread, never the audio thread), so automation that moves a parameter before the slots'
+    // next message-thread use cannot end up in the other slot. Also tells the editor to drop its undo history.
+    compareSlots.restored(compareSlots.live());
 }
 
 juce::AudioProcessorEditor* BqtAudioProcessor::createEditor()

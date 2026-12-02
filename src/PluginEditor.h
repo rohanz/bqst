@@ -160,10 +160,14 @@ private:
     void beginUndoableEdit();
     void finishUndoableEdit();
     void cancelUndoableEdit();
+    void forgetHistoryIfRestored();
     bool undoLastPluginEdit();
     bool redoLastPluginEdit();
-    void restorePluginEditState(const bqt::editor::ParameterSnapshot& snapshot);
-    bqt::editor::ParameterSnapshot capturePluginEditState() const;
+    void restorePluginEditState(const bqt::editor::EditState& state, std::uint32_t generation);
+    bqt::editor::EditState capturePluginEditState() const;
+    void selectCompareSlot(int slot);
+    void copyCompareSlot();
+    void refreshCompareDisplay();
     void refreshPresetMenu();
     void showPresetMenu();
     bool loadPreset(int index);
@@ -185,6 +189,9 @@ private:
     juce::TextButton presetSave;
     juce::TextButton aboutButton;
     BqtSwitch eqMode { "l/r", "m/s" };
+    // A/B compare: two working slots of the sound settings, and a copy of the shown slot to the other.
+    BqtSwitch compareSwitch { "a", "b" };
+    juce::TextButton compareCopy;
     BqtSwitch satMode { "l/r", "m/s" };
     juce::ComboBox osRealtime;
     juce::ComboBox osRender;
@@ -276,9 +283,8 @@ private:
     juce::String selectedPresetKey;
     juce::Array<juce::RangedAudioParameter*> activeMirroredGestureParameters;
     juce::StringArray undoableParameterIds;
-    bqt::editor::ParameterSnapshot pendingUndoState;
-    std::vector<bqt::editor::ParameterSnapshot> undoStack;
-    std::vector<bqt::editor::ParameterSnapshot> redoStack;
+    bqt::editor::EditState pendingUndoState;
+    bqt::editor::EditHistory editHistory;
     bool restoringPluginEditState = false;
     bool undoCaptureActive = false;
     std::unique_ptr<juce::FileChooser> presetFileChooser;

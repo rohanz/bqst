@@ -2,13 +2,16 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "BqtCompareSlots.h"
 #include "BqtParameterIds.h"
 #include "BqtParameterSnapshot.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -26,6 +29,83 @@ inline juce::StringArray undoableParameterIds(const juce::AudioProcessor& proces
                 ids.add(withId->paramID);
 
     return ids;
+}
+
+// One entry of the editor's undo history: the undoable parameters and the A/B slots (which slot is
+// selected and the other slot's stored values), so a switch or a copy is a step like any edit.
+struct EditState
+{
+    ParameterSnapshot parameters;
+    CompareSlots::Frame compare;
+};
+
+inline bool editStatesMatch(const EditState& a, const EditState& b)
+{
+    return snapshotsMatch(a.parameters, b.parameters) && a.compare == b.compare;
+}
+
+// The editor's undo/redo stacks (the editor captures and restores the states).
+class EditHistory
+{
+public:
+    static constexpr size_t maxSteps = 64;
+
+    // Records one step if anything changed between `before` and `after`.
+    void record(EditState before, const EditState& after)
+    {
+        if (editStatesMatch(before, after))
+            return;
+        undoStack.push_back(std::move(before));
+        redoStack.clear();
+        if (undoStack.size() > maxSteps)
+            undoStack.erase(undoStack.begin());
+    }
+
+    // A host state restore replaces the sound and both A/B slots, so every recorded step (its parameters and its
+    // slot frame) describes a sound that is gone: undoing one would bring back stale slots and a wrong selected
+    // slot. The editor passes CompareSlots::restoreGeneration() before every use; on a change the history is
+    // cleared and this returns true, so the editor also drops any capture opened before the restore.
+    bool followRestoreGeneration(std::uint32_t generation)
+    {
+        if (generation == restoreGeneration)
+            return false;
+        restoreGeneration = generation;
+        undoStack.clear();
+        redoStack.clear();
+        return true;
+    }
+
+    // The restore generation the entries belong to (see followRestoreGeneration).
+    std::uint32_t generation() const { return restoreGeneration; }
+
+    size_t undoSteps() const { return undoStack.size(); }
+    size_t redoSteps() const { return redoStack.size(); }
+
+    // The state to restore, or nothing if there is no step. `current` goes on the opposite stack.
+    std::optional<EditState> undo(EditState current) { return step(undoStack, redoStack, std::move(current)); }
+    std::optional<EditState> redo(EditState current) { return step(redoStack, undoStack, std::move(current)); }
+
+private:
+    static std::optional<EditState> step(std::vector<EditState>& from, std::vector<EditState>& to, EditState current)
+    {
+        if (from.empty())
+            return std::nullopt;
+        auto target = std::move(from.back());
+        from.pop_back();
+        to.push_back(std::move(current));
+        return target;
+    }
+
+    std::vector<EditState> undoStack, redoStack;
+    std::uint32_t restoreGeneration = 0;
+};
+
+// Text of the A/B copy button and its help: it copies the selected slot to the other one.
+inline const char* compareCopyText(int selectedSlot)  { return selectedSlot == 0 ? "a > b" : "b > a"; }
+inline const char* compareCopyTitle(int selectedSlot) { return selectedSlot == 0 ? "Copy A to B" : "Copy B to A"; }
+inline const char* compareCopyHelp(int selectedSlot)
+{
+    return selectedSlot == 0 ? "Copies A to B." : "Copies B to A.";
 }
 
 // Tracks which controls are inside a genuine user gesture (drag, wheel step, double-click reset,

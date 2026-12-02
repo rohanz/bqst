@@ -25,6 +25,13 @@ constexpr auto controlRateInterval = 16;
 // the coefficient/routing change underneath it is inaudible.
 constexpr auto structuralFadeSeconds = 0.004;
 
+// Ends a smoother's ramp at its target (used where an A/B switch lands at the bottom of the fade).
+template <typename Smoother>
+void snapToTarget(Smoother& smoother)
+{
+    smoother.setCurrentAndTargetValue(smoother.getTargetValue());
+}
+
 // Stack-based coefficient factory: returns a std::array by value, so assigning it into
 // an already-sized Filter coefficients object updates it in place with no heap allocation
 // (unlike Coefficients::makeXxx, which news a ref-counted object every call).
@@ -87,6 +94,60 @@ void BqtAudioProcessor::cacheParameterPointers()
     paramPtrs.eqLink     = get("eqLink");
     paramPtrs.satLink    = get("satLink");
     paramPtrs.satTube    = get("satTube");
+
+    // The DSP reads the musical parameters through the per-sub-block view (refreshParameterView); bypass,
+    // oversampling and the stage bypasses are not part of an A/B slot and stay live.
+    numViewed = 0;
+    const auto view = [this](std::atomic<float>*& pointer)
+    {
+        if (pointer == nullptr)
+            return;
+        jassert(numViewed < maxViewedParameters);
+        viewSources[numViewed] = pointer;
+        parameterView[numViewed].store(pointer->load());
+        pointer = &parameterView[numViewed];
+        ++numViewed;
+    };
+    for (size_t side = 0; side < 2; ++side)
+        for (auto* pointers : { &paramPtrs.lowGain, &paramPtrs.highGain, &paramPtrs.lowFreq, &paramPtrs.highFreq,
+                                &paramPtrs.drive, &paramPtrs.satType, &paramPtrs.mix, &paramPtrs.outputTrim })
+            view((*pointers)[side]);
+    for (auto** pointer : { &paramPtrs.inputTrim, &paramPtrs.eqMode, &paramPtrs.satMode, &paramPtrs.autoGain,
+                            &paramPtrs.vintage, &paramPtrs.eqLink, &paramPtrs.satLink, &paramPtrs.satTube })
+        view(*pointer);
+}
+
+// A/B, audio thread, once per sub-block (and from prepareToPlay). Samples every musical parameter into freshView
+// between two reads of the recall counters, so it knows whether the sample can contain writes of a recall that has
+// not been committed. With no recall in progress the view is that sample, exactly the live values as before. While
+// one is in progress (begun and not yet adopted at the bottom of its fade) the view stays at the last sample taken
+// before it began: the old sound fades out as it was. advanceStructuralTransition swaps in freshView at the bottom,
+// once the recall is committed, so the complete new sound lands at once.
+void BqtAudioProcessor::refreshParameterView()
+{
+    // Committed first, begun last: if committed == begun, every write of that recall finished before the sample,
+    // and a later recall's writes only start after its begin, i.e. after the sample.
+    const auto committed = compareSlots.committedRecallCount();
+    for (size_t index = 0; index < numViewed; ++index)
+        freshView[index] = viewSources[index]->load();
+    recallSeen = compareSlots.recallCount();
+    recallCommitted = committed == recallSeen;
+
+    if (recallSeen == activeConfig.recall)
+    {
+        heldView = freshView;
+        showParameterView(freshView.data());
+    }
+    else
+    {
+        showParameterView(heldView.data());
+    }
+}
+
+void BqtAudioProcessor::showParameterView(const float* values)
+{
+    for (size_t index = 0; index < numViewed; ++index)
+        parameterView[index].store(values[index], std::memory_order_relaxed);
 }
 
 size_t BqtAudioProcessor::eqSourceSide(size_t side) const
@@ -102,6 +163,10 @@ size_t BqtAudioProcessor::satSourceSide(size_t side) const
 void BqtAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
+    // Start from the live parameters with no A/B recall in progress.
+    refreshParameterView();
+    activeConfig.recall = recallSeen;
+    refreshParameterView();
     // Some hosts probe with a zero block size; clamp so the chunk loop in processBlock can
     // never fail to advance and every buffer below is sized to at least one sample.
     preparedBlockSize = juce::jmax(1, samplesPerBlock);
@@ -167,6 +232,7 @@ void BqtAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     // Latch the discrete switches so the first block does not look like a change.
     activeConfig = readStructuralConfig();
     structuralTransition = StructuralTransition::idle;
+    recallHolding = false;
     structuralGain = 1.0f;
     structuralStep = static_cast<float>(1.0 / juce::jmax(1.0, structuralFadeSeconds * sampleRate));
 
@@ -283,6 +349,7 @@ BqtAudioProcessor::StructuralConfig BqtAudioProcessor::readStructuralConfig() co
     config.vintage = loadFlag(paramPtrs.vintage);
     config.oversamplingIndex = getActiveOversamplingIndex();
     const auto tube = loadFlag(paramPtrs.satTube);
+    config.recall = recallSeen;
 
     for (size_t side = 0; side < 2; ++side)
     {
@@ -302,6 +369,7 @@ BqtAudioProcessor::StructuralConfig BqtAudioProcessor::readStructuralConfig() co
 void BqtAudioProcessor::adoptPendingStructuralConfig(const StructuralConfig& pending, double hostSampleRate)
 {
     const auto oversamplingChanged = pending.oversamplingIndex != activeConfig.oversamplingIndex;
+    landRecalledSound = landRecalledSound || pending.recall != activeConfig.recall;
     activeConfig = pending;
 
     // Covers both a user change to the oversampling control and the realtime -> render
@@ -343,9 +411,27 @@ void BqtAudioProcessor::advanceStructuralTransition(double hostSampleRate)
             break;
 
         case StructuralTransition::fadingOut:
+            recallHolding = false;
             if (structuralGain <= 0.0f)
             {
-                adoptPendingStructuralConfig(pending, hostSampleRate);
+                if (pending.recall == activeConfig.recall)
+                {
+                    adoptPendingStructuralConfig(pending, hostSampleRate);
+                }
+                else if (! recallCommitted)
+                {
+                    // A/B: the message thread is still writing the recalled values. Stay at the bottom, silent,
+                    // rather than adopt part of them; refreshParameterView sees the commit on a later sub-block.
+                    recallHolding = true;
+                    break;
+                }
+                else
+                {
+                    // A/B: the complete recalled sound, sampled after the recall was committed.
+                    heldView = freshView;
+                    showParameterView(freshView.data());
+                    adoptPendingStructuralConfig(readStructuralConfig(), hostSampleRate);
+                }
                 structuralTransition = StructuralTransition::fadingIn;
             }
             break;
@@ -363,7 +449,7 @@ void BqtAudioProcessor::advanceStructuralTransition(double hostSampleRate)
 // at the next host block, which left the output silent for the rest of a large block.
 int BqtAudioProcessor::samplesUntilFadeBottom() const
 {
-    if (structuralTransition != StructuralTransition::fadingOut)
+    if (structuralTransition != StructuralTransition::fadingOut || recallHolding)
         return std::numeric_limits<int>::max();
 
     return juce::jmax(1, static_cast<int>(std::ceil(structuralGain / structuralStep)));
@@ -432,6 +518,13 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
     driveGain[smoothIndex].setTargetValue(dbToGain(driveDb * saturationDriveScale));
     saturationMix[smoothIndex].setTargetValue(loadValue(paramPtrs.mix[source]) / 100.0f);
     outputTrimGain[smoothIndex].setTargetValue(dbToGain(loadValue(paramPtrs.outputTrim[source])));
+    if (landRecalledSound)
+    {
+        for (auto* smoother : { &driveAmount[smoothIndex], &autoGainBlend[smoothIndex], &saturationMix[smoothIndex] })
+            snapToTarget(*smoother);
+        snapToTarget(driveGain[smoothIndex]);
+        snapToTarget(outputTrimGain[smoothIndex]);
+    }
 
     // Engage the saturation path when drive and mix are non-zero now or by the end of the
     // block, so the wet signal is processed across the whole transition rather than snapping
@@ -651,6 +744,16 @@ void BqtAudioProcessor::processEqStage(float* left, float* right, int numSamples
     const auto eqBypassed = activeConfig.eqBypassed;
 
     inputTrimGain.setTargetValue(dbToGain(loadValue(paramPtrs.inputTrim)));
+    if (landRecalledSound)
+    {
+        snapToTarget(inputTrimGain);
+        for (size_t side = 0; side < 2; ++side)
+        {
+            snapToTarget(eqLowGainDb[side]);
+            snapToTarget(eqHighGainDb[side]);
+        }
+        updateFilters(); // the shelves at their new gains now that nothing is smoothing
+    }
     for (int sample = 0; sample < numSamples; ++sample)
     {
         const auto gain = inputTrimGain.getNextValue();
@@ -785,6 +888,8 @@ void BqtAudioProcessor::timerCallback()
 {
     if (latencyNeedsReporting.exchange(false))
         setLatencySamples(currentLatencySamples.load());
+    // Seeds the slots of a fresh instance, or after a restore (from the sound captured by setStateInformation).
+    compareSlots.synchronize();
 }
 
 void BqtAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -822,6 +927,7 @@ int BqtAudioProcessor::processSubBlock(float* left, float* right, int numSamples
 {
     const auto hostSampleRate = getSampleRate();
     currentSampleRate = hostSampleRate;
+    refreshParameterView();
     updateLatency();
 
     const auto bypassEnabled = loadFlag(paramPtrs.bypass);
@@ -888,6 +994,8 @@ int BqtAudioProcessor::processSubBlock(float* left, float* right, int numSamples
     {
         processSaturationStage(left, right, numSamples);
     }
+
+    landRecalledSound = false;
 
     // Applied to the processed signal only, so the bypass dry path below stays untouched.
     applyStructuralTransitionGain(left, right, numSamples);
