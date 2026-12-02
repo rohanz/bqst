@@ -105,9 +105,35 @@ inline ParameterSnapshot unlinkCopyWrites(LinkGroup group, const std::function<f
     return writes;
 }
 
-// The sat type button toggles side A and writes the result to both sides.
-inline int nextSatTypeIndex(int sideATypeIndex)
+// The sat type control shows one of three types: 0 cream, 1 grit, 2 tube. Tube is the global
+// satTube switch; while it is off the type is side A's SatType (the sides' 2-choice parameters
+// keep their meaning, so old sessions and automation are unchanged).
+inline int displayedSatTypeIndex(bool tubeOn, int sideATypeIndex)
 {
-    return sideATypeIndex == 0 ? 1 : 0;
+    return tubeOn ? 2 : (sideATypeIndex == 1 ? 1 : 0);
+}
+
+// Displayed names of the three types, indexed like displayedSatTypeIndex. The third type is "bloom"
+// to the user; in code it is Tube (bqt::TubeModel, SaturationType::tube, the satTube parameter ID and
+// state key). Display text only: change it here (the switch layout does not depend on label width).
+inline constexpr const char* satTypeLabels[] { "cream", "grit", "bloom" };
+
+// Each click steps cream -> grit -> tube -> cream.
+inline int nextSatTypeIndex(int displayedIndex)
+{
+    return (displayedIndex + 1) % 3;
+}
+
+// Normalised parameter writes for one click from the displayed type (one undo step together).
+// Cream -> grit sets both sides to Grit; grit -> tube only turns Tube on; tube -> cream turns it
+// off and puts both sides back on Cream.
+inline ParameterSnapshot satTypeClickWrites(int displayedIndex)
+{
+    switch (displayedIndex)
+    {
+        case 0:  return { { "aSatType", 1.0f }, { "bSatType", 1.0f } };
+        case 1:  return { { "satTube", 1.0f } };
+        default: return { { "satTube", 0.0f }, { "aSatType", 0.0f }, { "bSatType", 0.0f } };
+    }
 }
 } // namespace bqt::editor

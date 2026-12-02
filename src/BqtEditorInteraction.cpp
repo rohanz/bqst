@@ -12,7 +12,7 @@ using namespace bqst::ui;
 void BqtAudioProcessorEditor::timerCallback()
 {
     bqt::FrameLog::Scope timerTiming(frameLog.get(), false);
-    satTypeButton.setToggleState(sideControls[0].satType.getSelectedItemIndex() == 1, juce::dontSendNotification);
+    refreshSatTypeDisplay();
     // Picks up link changes from host automation, preset loads and state restore; a click on a
     // link button also calls this directly.
     updateLinkedAttachments();
@@ -293,35 +293,71 @@ void BqtAudioProcessorEditor::commitParameterGesture(const juce::String& paramet
     }
 }
 
-void BqtAudioProcessorEditor::toggleSatTypeBothSides(juce::Button& button)
+// The type the sat type control shows, read from the parameters: Tube first, then side A.
+int BqtAudioProcessorEditor::currentSatTypeIndex() const
 {
-    auto* sideA = audioProcessor.state().getParameter("aSatType");
-    auto* sideB = audioProcessor.state().getParameter("bSatType");
-    if (sideA == nullptr || sideB == nullptr)
+    auto& state = audioProcessor.state();
+    const auto* tube = state.getRawParameterValue("satTube");
+    const auto* sideA = state.getRawParameterValue("aSatType");
+    return bqt::editor::displayedSatTypeIndex(tube != nullptr && tube->load() > 0.5f,
+                                              sideA != nullptr ? juce::roundToInt(sideA->load()) : 0);
+}
+
+juce::String BqtAudioProcessorEditor::satTypeHelpText(int typeIndex) const
+{
+    static constexpr const char* keys[] { "bqtCreamHelp", "bqtGritHelp", "bqtTubeHelp" };
+    return satTypeButton.getProperties()[keys[juce::jlimit(0, 2, typeIndex)]].toString();
+}
+
+// Shows the parameters' type on the control (polled from the timer, so host automation, presets and
+// state restore show up), and keeps visible help in step with it.
+void BqtAudioProcessorEditor::refreshSatTypeDisplay()
+{
+    const auto shown = currentSatTypeIndex();
+    if (static_cast<int>(satTypeButton.getProperties()["bqtSatTypeIndex"]) != shown
+        || ! satTypeButton.getProperties().contains("bqtSatTypeIndex"))
+    {
+        satTypeButton.getProperties().set("bqtSatTypeIndex", shown);
+        satTypeButton.setTitle(juce::String("saturation type: ") + bqt::editor::satTypeLabels[shown]); // read by screen readers
+        satTypeButton.repaint();
+    }
+
+    if (hoveredHelpComponent == &satTypeButton && helpVisible)
+    {
+        const auto text = satTypeHelpText(shown);
+        if (hoveredHelpText != text)
+        {
+            hoveredHelpText = text;
+            showReadout(satTypeButton, hoveredHelpText);
+        }
+    }
+}
+
+void BqtAudioProcessorEditor::toggleSatTypeBothSides(juce::Button&)
+{
+    // Step from what the control shows, even if a loaded session left the sides different; a step
+    // into Cream or Grit sets both sides.
+    const auto writes = bqt::editor::satTypeClickWrites(currentSatTypeIndex());
+
+    std::vector<juce::RangedAudioParameter*> parameters;
+    for (const auto& [id, value] : writes)
+        if (auto* parameter = audioProcessor.state().getParameter(id))
+            parameters.push_back(parameter);
+    if (parameters.size() != writes.size())
         return;
 
-    // Toggle from side A even if a loaded session left the sides different; both get the result.
-    const auto next = bqt::editor::nextSatTypeIndex(juce::roundToInt(sideA->convertFrom0to1(sideA->getValue())));
-    const auto normalisedNext = sideA->convertTo0to1(static_cast<float>(next));
-
-    // One undo step for both writes. A mouse click already opened the capture in mouseDown, so
+    // One undo step for all writes. A mouse click already opened the capture in mouseDown, so
     // beginUndoableEdit is a no-op then; a keyboard press on the button gets its own capture.
     beginUndoableEdit();
-    sideA->beginChangeGesture();
-    sideB->beginChangeGesture();
-    sideA->setValueNotifyingHost(normalisedNext);
-    sideB->setValueNotifyingHost(normalisedNext);
-    sideA->endChangeGesture();
-    sideB->endChangeGesture();
+    for (auto* parameter : parameters)
+        parameter->beginChangeGesture();
+    for (size_t i = 0; i < parameters.size(); ++i)
+        parameters[i]->setValueNotifyingHost(writes[i].second);
+    for (auto* parameter : parameters)
+        parameter->endChangeGesture();
     finishUndoableEdit();
 
-    satTypeButton.setToggleState(next == 1, juce::dontSendNotification);
-
-    if (hoveredHelpComponent == &button && helpVisible)
-    {
-        hoveredHelpText = button.getProperties()[next == 1 ? "bqtGritHelp" : "bqtCreamHelp"].toString();
-        showReadout(button, hoveredHelpText);
-    }
+    refreshSatTypeDisplay();
 }
 
 void BqtAudioProcessorEditor::commitMirroredSteppedFrequency(juce::Slider& slider)
@@ -558,8 +594,7 @@ void BqtAudioProcessorEditor::syncHoverTargetsFromMouse()
 
     if (satTypeButton.isParentOf(component) || component == &satTypeButton)
     {
-        const auto gritSelected = sideControls[0].satType.getSelectedItemIndex() == 1;
-        auto helpText = satTypeButton.getProperties()[gritSelected ? "bqtGritHelp" : "bqtCreamHelp"].toString();
+        auto helpText = satTypeHelpText(currentSatTypeIndex());
 
         if (hoveredHelpComponent != &satTypeButton || hoveredHelpText != helpText)
         {

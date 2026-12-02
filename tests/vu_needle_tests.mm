@@ -235,6 +235,45 @@ void switchAccessibility(BqtAudioProcessor& processor)
     [window close];
 }
 
+// Vintage applies to every type, so the vint. switch stays enabled while Tube (bloom) is the active
+// type and after the sat type control steps back to Cream.
+void vintageFollowsTube(BqtAudioProcessor& processor)
+{
+    auto* tube = processor.state().getParameter("satTube");
+    auto findVintage = [](juce::Component& root) -> juce::Button*
+    {
+        for (auto* child : root.getChildren())
+            for (auto* grandChild : child->getChildren())
+                if (auto* button = dynamic_cast<juce::ToggleButton*>(grandChild); button != nullptr && button->getButtonText() == "vint.")
+                    return button;
+        return nullptr;
+    };
+    auto findSatType = [](juce::Component& root) -> juce::Button*
+    {
+        for (auto* child : root.getChildren())
+            for (auto* grandChild : child->getChildren())
+                if (auto* button = dynamic_cast<juce::TextButton*>(grandChild); button != nullptr && button->getButtonText() == "sat type")
+                    return button;
+        return nullptr;
+    };
+
+    tube->setValueNotifyingHost(1.0f);
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+        auto* vintage = findVintage(*editor);
+        auto* satType = findSatType(*editor);
+        check(vintage != nullptr && satType != nullptr, "vint. and sat type controls found");
+        if (vintage == nullptr || satType == nullptr)
+            return;
+        check(vintage->isEnabled(), "vint. stays enabled while Tube is selected");
+        check(static_cast<bool>(satType->onClick), "sat type control has a click handler");
+        if (satType->onClick)
+            satType->onClick(); // the click handler, without a message loop
+        check(tube->getValue() < 0.5f && vintage->isEnabled(), "stepping Tube -> Cream leaves vint. enabled");
+    }
+    tube->setValueNotifyingHost(0.0f);
+}
+
 void selectionRules()
 {
     using namespace bqst::vu;
@@ -1360,6 +1399,7 @@ int main()
 
         @autoreleasepool { switchAccessibility(processor); }
         selectionRules();
+        @autoreleasepool { vintageFollowsTube(processor); }
         paintedWhenOffscreen(processor);
         slowPaintedFade(processor);
         @autoreleasepool { hosted(processor); }

@@ -57,9 +57,6 @@ private:
         juce::Slider highGain;
         juce::Slider highFreq;
         juce::Slider drive;
-        // Never shown: it only holds the attachment for this side's sat type parameter, which
-        // the shared satTypeButton reads its toggle state from.
-        juce::ComboBox satType;
         juce::Slider mix;
         juce::Slider outputTrim;
 
@@ -68,7 +65,6 @@ private:
         std::unique_ptr<SliderAttachment> highGainAttachment;
         std::unique_ptr<SliderAttachment> highFreqAttachment;
         std::unique_ptr<SliderAttachment> driveAttachment;
-        std::unique_ptr<ComboBoxAttachment> satTypeAttachment;
         std::unique_ptr<SliderAttachment> mixAttachment;
         std::unique_ptr<SliderAttachment> outputTrimAttachment;
     };
@@ -136,6 +132,9 @@ private:
     void commitMirroredSteppedFrequency(juce::Slider& slider);
     void commitParameterGesture(const juce::String& parameterId, float plainValue);
     void toggleSatTypeBothSides(juce::Button& button);
+    int currentSatTypeIndex() const;
+    juce::String satTypeHelpText(int typeIndex) const;
+    void refreshSatTypeDisplay();
     bool keyPressed(const juce::KeyPress& key) override;
     bool keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) override;
     void mouseDown(const juce::MouseEvent& event) override;
@@ -197,7 +196,8 @@ private:
     juce::ToggleButton eqLink;
     juce::ToggleButton satLink;
     juce::ToggleButton vintage;
-    // One button for both sides' sat type (see toggleSatTypeBothSides).
+    // One three-way control (cream / grit / tube) for both sides' sat type: see
+    // toggleSatTypeBothSides. Its "bqtSatTypeIndex" property holds the type it shows.
     juce::TextButton satTypeButton;
     juce::ToggleButton bypass;
     std::array<SideControls, 2> sideControls;

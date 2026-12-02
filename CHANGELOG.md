@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New saturation type, bloom: valve-style saturation, from gentle warmth to heavy drive. The
+  type switch now steps cream, grit, bloom; it still sets both sides at once. With Autogain on
+  its loudness is kept close across the Drive range; the matching is calibrated for
+  mastering-level material, so quieter input comes out somewhat louder as Drive rises. Drive 0
+  is still a clean bypass, Vintage works with bloom too, and two factory presets (Bloom Warmth,
+  Bloom Bus Drive) show it off. Sessions and presets from earlier versions load unchanged.
 - Vintage now applies its full top rounding whenever it is on, at any Drive including 0,
   instead of fading in over the first 6 dB of Drive, so the tone no longer shifts as Drive
   leaves 0. Sessions using Vintage below 6 dB of Drive sound slightly darker. Everything

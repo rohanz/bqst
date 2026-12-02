@@ -1,6 +1,7 @@
 #include "BqtEditorWidgets.h"
 
 #include "BinaryData.h"
+#include "BqtEditorLogic.h"
 #include "BqtEditorStyle.h"
 
 #include <array>
@@ -738,19 +739,32 @@ void BqtHardwareLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Butto
         return;
     }
 
-    const auto grit = button.getToggleState();
-    auto bounds = button.getLocalBounds().toFloat();
-    auto labels = bounds.removeFromLeft(60.0f);
-    auto controls = bounds;
+    // Three lamps on one bus; the lit one is the active type. The cap in the middle of the control is
+    // the switch itself (each press steps to the next type): cream and grit sit stacked on its left as
+    // in the two-type switch, tube on its right.
+    const auto selected = juce::jlimit(0, 2, static_cast<int>(button.getProperties()["bqtSatTypeIndex"]));
+    constexpr float rowTop = 6.0f, rowPitch = 22.0f, ledToCap = 35.0f;
+    constexpr float ledSize = 13.0f, busWidth = 3.0f, capSize = 22.0f;
+    // Label to lamp: one gap for all three labels, measured from the lamp body; the right-hand label
+    // gets one extra pixel so it still reads clear of the lit lamp's halo.
+    constexpr float labelGap = 8.0f, leftLabelGap = labelGap, rightLabelGap = labelGap + 1.0f;
+    const auto bounds = button.getLocalBounds().toFloat();
+    const auto capX = bounds.getCentreX();
+    const auto middleY = rowTop + 0.5f * rowPitch + 8.0f;
+    const auto leftLedX = capX - ledToCap;
+    // The rail is visible from the cap to the bus's outer edge on the left and to the lamp's edge on the
+    // right, so the right lamp sits further out by half the bus plus half a lamp: equal visible lengths.
+    const auto tubeLedX = capX + ledToCap + 0.5f * busWidth + 0.5f * ledSize;
 
-    auto drawLedRow = [&g, labels, controls](const juce::String& text, int row, bool on)
+    auto drawLed = [&g](juce::Point<float> centre, const juce::String& text, juce::Rectangle<float> labelArea,
+                        juce::Justification justification, bool on)
     {
-        const auto y = 8.0f + static_cast<float>(row) * 24.0f;
-        const auto led = juce::Rectangle<float>(13.0f, 13.0f).withCentre({ controls.getX() + 8.0f, y + 8.0f });
+        const auto led = juce::Rectangle<float>(ledSize, ledSize).withCentre(centre);
 
         g.setColour(juce::Colour(plateInk));
         g.setFont(juce::Font(faceFont(20.0f, true)));
-        g.drawText(text, labels.withY(y - 4.0f).withHeight(24.0f).toNearestInt(), juce::Justification::centredRight);
+        // Fitted, so a longer label shrinks a little rather than being cut off.
+        g.drawFittedText(text, labelArea.toNearestInt(), justification, 1, 0.8f);
 
         g.setColour(juce::Colours::black.withAlpha(0.25f));
         g.fillEllipse(led.translated(1.0f, 1.0f));
@@ -776,16 +790,15 @@ void BqtHardwareLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Butto
         }
     };
 
-    const auto rail = juce::Rectangle<float>(35.0f, 3.0f).withCentre({ controls.getX() + 25.5f, controls.getCentreY() });
-    const auto ledTop = juce::Rectangle<float>(13.0f, 13.0f).withCentre({ controls.getX() + 8.0f, 16.0f });
-    const auto ledBottom = juce::Rectangle<float>(13.0f, 13.0f).withCentre({ controls.getX() + 8.0f, 40.0f });
-    auto cap = juce::Rectangle<float>(22.0f, 22.0f).withCentre({ controls.getX() + 43.0f, controls.getCentreY() });
+    // One rail from the cream/grit bus through the cap to the tube lamp.
+    const auto rail = juce::Rectangle<float>(leftLedX, middleY - 0.5f * busWidth, tubeLedX - leftLedX, busWidth);
+    auto cap = juce::Rectangle<float>(capSize, capSize).withCentre({ capX, middleY });
     if (shouldDrawButtonAsDown)
         cap = cap.reduced(1.0f).translated(0.0f, 0.5f);
 
     g.setColour(juce::Colour(ink));
     g.fillRoundedRectangle(rail, 1.5f);
-    g.drawLine({ ledTop.getCentreX(), ledTop.getCentreY(), ledBottom.getCentreX(), ledBottom.getCentreY() }, 3.0f);
+    g.drawLine({ leftLedX, rowTop + 8.0f, leftLedX, rowTop + rowPitch + 8.0f }, busWidth);
     g.setColour(juce::Colours::black.withAlpha(0.28f));
     g.fillEllipse(cap.translated(1.0f, 2.0f));
     g.setColour(juce::Colour(cream));
@@ -793,8 +806,16 @@ void BqtHardwareLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Butto
     g.setColour(juce::Colour(ink).withAlpha(0.45f));
     g.drawEllipse(cap, 1.0f);
 
-    drawLedRow("cream", 0, ! grit);
-    drawLedRow("grit", 1, grit);
+    // Each side's labels get all the width between the lamp and the control's edge.
+    using bqt::editor::satTypeLabels;
+    const auto leftLabels = juce::Rectangle<float>(bounds.getX(), 0.0f, leftLedX - leftLabelGap - bounds.getX(), 24.0f);
+    const auto rightLabel = juce::Rectangle<float>(tubeLedX + rightLabelGap, middleY - 12.0f,
+                                                   bounds.getRight() - tubeLedX - rightLabelGap, 24.0f);
+    drawLed({ leftLedX, rowTop + 8.0f }, satTypeLabels[0], leftLabels.withY(rowTop - 4.0f),
+            juce::Justification::centredRight, selected == 0);
+    drawLed({ leftLedX, rowTop + rowPitch + 8.0f }, satTypeLabels[1], leftLabels.withY(rowTop + rowPitch - 4.0f),
+            juce::Justification::centredRight, selected == 1);
+    drawLed({ tubeLedX, middleY }, satTypeLabels[2], rightLabel, juce::Justification::centredLeft, selected == 2);
 }
 
 void BqtHardwareLookAndFeel::drawButtonText(juce::Graphics&, juce::TextButton&, bool, bool)

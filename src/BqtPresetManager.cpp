@@ -57,6 +57,22 @@ constexpr FactoryPreset factoryPresets[] {
           { "aMix", 58.0f }, { "bMix", 58.0f },
           { "aSatType", 0.0f }, { "bSatType", 0.0f },
       } },
+    { "Bloom Warmth", "Saturation",
+      {
+          { "aDrive", 5.0f }, { "bDrive", 5.0f },
+          { "aLowGain", 0.5f }, { "bLowGain", 0.5f },
+          { "aMix", 70.0f }, { "bMix", 70.0f },
+          { "satTube", 1.0f },
+      } },
+    { "Bloom Bus Drive", "Saturation",
+      {
+          { "aDrive", 11.0f }, { "bDrive", 11.0f },
+          { "aHighGain", 0.4f }, { "bHighGain", 0.4f },
+          { "aMix", 55.0f }, { "bMix", 55.0f },
+          { "aOutputTrim", -0.6f }, { "bOutputTrim", -0.6f },
+          { "satTube", 1.0f },
+          { "vintage", 1.0f },
+      } },
     { "Wide Air MS", "Master",
       {
           { "eqMode", 1.0f },

@@ -35,6 +35,15 @@ const Scenario scenarios[] {
         { "satLink", 0.0f }, { "vintage", 1.0f } } },
     { { { "aDrive", 18.0f }, { "bDrive", 9.0f }, { "aSatType", 1.0f }, { "bSatType", 1.0f },
         { "satLink", 0.0f }, { "satMode", 1.0f }, { "osRealtime", 3.0f } } },
+    // Tube (scenarios 10+). Append only: scenarios 1-9 must stay byte-identical.
+    { { { "aDrive", 6.0f }, { "bDrive", 6.0f }, { "satTube", 1.0f } } },
+    { { { "aDrive", 12.0f }, { "bDrive", 12.0f }, { "satTube", 1.0f }, { "vintage", 1.0f } } },
+    { { { "aDrive", 18.0f }, { "bDrive", 18.0f }, { "satTube", 1.0f }, { "osRealtime", 0.0f } } },
+    // satTube overrides a Grit SatType on both sides.
+    { { { "aDrive", 18.0f }, { "bDrive", 9.0f }, { "aSatType", 1.0f }, { "bSatType", 1.0f }, { "satTube", 1.0f },
+        { "satLink", 0.0f }, { "satMode", 1.0f }, { "osRealtime", 3.0f } } },
+    { { { "aDrive", 10.0f }, { "bDrive", 10.0f }, { "aMix", 50.0f }, { "bMix", 50.0f }, { "autoGain", 0.0f },
+        { "satTube", 1.0f } } },
 };
 } // namespace
 

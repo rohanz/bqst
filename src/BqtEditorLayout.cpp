@@ -503,7 +503,6 @@ void BqtAudioProcessorEditor::resized()
     auto satLeft = satPanel.withTrimmedTop(278).removeFromLeft(satColW);
     auto satRight = satPanel.withTrimmedTop(278).withTrimmedLeft(satColW + 24);
     const auto leftDriveX = satLeft.getCentreX();
-    const auto rightDriveX = satRight.getCentreX();
 
     const auto meterTop = satPanel.getY() - 32;
     constexpr int vuSize = 286;
@@ -516,7 +515,9 @@ void BqtAudioProcessorEditor::resized()
     meterB.setBounds(static_cast<int>(std::round(rightMeterRight - vuSize)), meterTop, vuSize, vuSize);
 
     vintage.setBounds(leftDriveX - 72, satPanel.getY() + 201, 144, 44);
-    satTypeButton.setBounds(rightDriveX - 72, satPanel.getY() + 195, 144, 56);
+    // Sat type: the cap centred under the right meter, cream/grit lamps stacked on its left, tube on
+    // its right; its rail on the vint. switch's line.
+    satTypeButton.setBounds(juce::Rectangle<int>(240, 50).withCentre({ meterB.getBounds().getCentreX(), satPanel.getY() + 223 }));
 
     auto layoutSatColumn = [](SideControls& controls, juce::Rectangle<int> col)
     {

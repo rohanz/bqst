@@ -190,8 +190,11 @@ BqtAudioProcessorEditor::BqtAudioProcessorEditor(BqtAudioProcessor& p)
     satTypeButton.addMouseListener(this, true);
     satTypeButton.getProperties().set("bqtCreamHelp", "Combination of op-amps, transistors and diodes for a smooth, thick saturation.");
     satTypeButton.getProperties().set("bqtGritHelp", "Transformer-inspired saturation with firmer edge and bite.");
+    satTypeButton.getProperties().set("bqtTubeHelp", "Valve-style saturation, from gentle warmth to heavy drive.");
     satTypeButton.onClick = [this] { toggleSatTypeBothSides(satTypeButton); };
     rackComponent.addAndMakeVisible(satTypeButton);
+
+    refreshSatTypeDisplay();
 
     // Ctrl-drag on an unlinked group moves both sides (see shouldMirrorToOtherSide). Linked groups
     // are never mirrored here: the processor links them and side B's knobs edit side A's
@@ -395,7 +398,6 @@ void BqtAudioProcessorEditor::configureSide(SideControls& controls, int sideInde
     controls.drive.setDoubleClickReturnValue(true, 0.0);
     controls.mix.setDoubleClickReturnValue(true, 100.0);
     controls.outputTrim.setDoubleClickReturnValue(true, 0.0);
-    controls.satType.addItemList(juce::StringArray { "cream", "grit" }, 1);
 
     const auto prefix = sidePrefix(sideIndex);
     controls.lowGainAttachment = std::make_unique<SliderAttachment>(audioProcessor.state(), prefix + "LowGain", controls.lowGain);
@@ -403,7 +405,6 @@ void BqtAudioProcessorEditor::configureSide(SideControls& controls, int sideInde
     controls.highGainAttachment = std::make_unique<SliderAttachment>(audioProcessor.state(), prefix + "HighGain", controls.highGain);
     controls.highFreqAttachment = std::make_unique<SliderAttachment>(audioProcessor.state(), prefix + "HighFreq", controls.highFreq);
     controls.driveAttachment = std::make_unique<SliderAttachment>(audioProcessor.state(), prefix + "Drive", controls.drive);
-    controls.satTypeAttachment = std::make_unique<ComboBoxAttachment>(audioProcessor.state(), prefix + "SatType", controls.satType);
     controls.mixAttachment = std::make_unique<SliderAttachment>(audioProcessor.state(), prefix + "Mix", controls.mix);
     controls.outputTrimAttachment = std::make_unique<SliderAttachment>(audioProcessor.state(), prefix + "OutputTrim", controls.outputTrim);
 

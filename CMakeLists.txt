@@ -107,6 +107,7 @@ target_sources(BQST
         src/BqtEditorStyle.h
         src/BqtCreamModel.h
         src/BqtCreamParams.h
+        src/BqtTubeModel.h
         src/BqtPresetManager.cpp
         src/BqtPresetManager.h
         src/BqtEditorInteraction.cpp
@@ -191,6 +192,31 @@ if (BQST_BUILD_TESTS)
     target_link_libraries(BqstGritLabTests PRIVATE juce::juce_recommended_warning_flags)
     add_test(NAME BqstGritLabTests COMMAND BqstGritLabTests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/grit_lab_fixture.bin)
 
+    add_executable(BqstTubeTests tests/tube_model_tests.cpp)
+    set_target_properties(BqstTubeTests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(BqstTubeTests PRIVATE juce::juce_recommended_warning_flags)
+    # The reference's final test vectors (large, private, not committed): checked when the folder exists, skipped otherwise.
+    set(BQST_TUBE_VECTORS "${CMAKE_CURRENT_SOURCE_DIR}/tools/cream_model/data/tube/fast_vectors"
+        CACHE PATH "Folder with the Tube reference test vectors (manifest.json + .npy)")
+    add_test(NAME BqstTubeTests COMMAND BqstTubeTests ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/tube_fixture.bin
+             ${BQST_TUBE_VECTORS})
+
+    # Tube offline renderer for the reference's tuning fits (not a CTest): the model alone with voicing data loaded at
+    # run time (tests/tube_runtime.h), at the WAV's own rate. See AGENTS.md, Tube model workflow.
+    add_executable(BqstTubeRender tests/tube_render.cpp)
+    set_target_properties(BqstTubeRender PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_link_libraries(BqstTubeRender PRIVATE juce::juce_recommended_warning_flags)
+
+    # Tube CPU benchmark (not a CTest): BqstTubeBench [out.md]. Times the model alone and the whole
+    # processor with Tube on, at 44.1/48 kHz and every oversampling factor.
+    juce_add_console_app(BqstTubeBench PRODUCT_NAME "BqstTubeBench")
+    target_sources(BqstTubeBench PRIVATE tests/tube_bench.cpp src/PluginProcessor.cpp
+                                         src/BqtParameterLayout.cpp src/BqtProcessorDsp.cpp)
+    target_compile_definitions(BqstTubeBench PRIVATE BQST_HEADLESS_TESTS=1 JUCE_WEB_BROWSER=0
+                               JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JucePlugin_Name="BQST")
+    target_link_libraries(BqstTubeBench PRIVATE juce::juce_audio_processors juce::juce_audio_utils
+                          juce::juce_dsp PUBLIC juce::juce_recommended_config_flags)
+
     # Chain tests: drive the real processor through processBlock. These must link JUCE, but not
     # the editor or its binary assets, so BQST_HEADLESS_TESTS compiles createEditor out.
     juce_add_console_app(BqstChainTests PRODUCT_NAME "BqstChainTests")
@@ -199,6 +225,8 @@ if (BQST_BUILD_TESTS)
         PRIVATE
             tests/chain_tests.cpp
             tests/grit_precision_tests.cpp
+            tests/tube_tests.cpp
+            tests/drive_sweep_tests.cpp
             src/PluginProcessor.cpp
             src/BqtParameterLayout.cpp
             src/BqtProcessorDsp.cpp
@@ -235,6 +263,16 @@ if (BQST_BUILD_TESTS)
     target_compile_definitions(BqstGoldenRender PRIVATE BQST_HEADLESS_TESTS=1 JUCE_WEB_BROWSER=0
                                JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JucePlugin_Name="BQST")
     target_link_libraries(BqstGoldenRender PRIVATE juce::juce_audio_processors juce::juce_audio_utils
+                          juce::juce_dsp PUBLIC juce::juce_recommended_config_flags)
+
+    # Offline WAV render through the real processor (not a CTest), for listening and loudness
+    # evidence: BqstRender <in.wav> <out.wav> [id=value ...] [--render]; output is latency-aligned.
+    juce_add_console_app(BqstRender PRODUCT_NAME "BqstRender")
+    target_sources(BqstRender PRIVATE tests/bqst_render.cpp src/PluginProcessor.cpp
+                                      src/BqtParameterLayout.cpp src/BqtProcessorDsp.cpp)
+    target_compile_definitions(BqstRender PRIVATE BQST_HEADLESS_TESTS=1 JUCE_WEB_BROWSER=0
+                               JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1 JucePlugin_Name="BQST")
+    target_link_libraries(BqstRender PRIVATE juce::juce_audio_processors juce::juce_audio_utils juce::juce_audio_formats
                           juce::juce_dsp PUBLIC juce::juce_recommended_config_flags)
 
     # Offscreen editor picture (not a CTest): BqstEditorSnapshot <width> <out.png> [pixelScale].

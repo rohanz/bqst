@@ -9,7 +9,9 @@
 //
 // Options after pixelScale, in any order: "about" opens the About panel; "width=<n>" sets the
 // editor width for the vu mode (default 865); "vu=<reading>" puts both needles at a reading in VU
-// (for example vu=-7) instead of at rest, in any mode that shows the meters.
+// (for example vu=-7) instead of at rest, in any mode that shows the meters. "set=<id>:<value>"
+// (repeatable) sets a parameter to a plain value before the editor opens, for example
+// set=aSatType:1 set=bSatType:1 for Grit, or set=satTube:1 for Tube.
 //
 // "menu" draws two open dropdown menus instead (the realtime oversampling choices with a row
 // under the pointer, and the preset menu's top level) through the editor's own look-and-feel,
@@ -283,6 +285,7 @@ int main(int argc, char* argv[])
     auto showAbout = false;
     auto vuModeWidth = 865;
     std::optional<float> reading;
+    std::vector<std::pair<juce::String, float>> presets;
     for (int i = 4; i < argc; ++i)
     {
         const juce::String option(argv[i]);
@@ -292,6 +295,9 @@ int main(int argc, char* argv[])
             vuModeWidth = option.fromFirstOccurrenceOf("=", false, false).getIntValue();
         else if (option.startsWith("vu="))
             reading = option.fromFirstOccurrenceOf("=", false, false).getFloatValue();
+        else if (option.startsWith("set="))
+            presets.emplace_back(option.fromFirstOccurrenceOf("=", false, false).upToFirstOccurrenceOf(":", false, false),
+                                 option.fromLastOccurrenceOf(":", false, false).getFloatValue());
     }
     const auto width = vuMode ? vuModeWidth
                      : (menuMode || tipsMode || barMode) ? 865 : juce::String(argv[1]).getIntValue();
@@ -309,6 +315,16 @@ int main(int argc, char* argv[])
     {
         BqtAudioProcessor processor;
         processor.setPlayConfigDetails(2, 2, 48000.0, 512);
+        for (const auto& [id, value] : presets)
+        {
+            auto* parameter = processor.state().getParameter(id);
+            if (parameter == nullptr)
+            {
+                std::cerr << "no parameter " << id << "\n";
+                return 2;
+            }
+            parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
+        }
         std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
         if (editor == nullptr)
         {

@@ -23,7 +23,7 @@ info "Configuring ($ARCH) in $BUILD_DIR"
 cmake -S "$ROOT_DIR" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$ARCH" -DBQST_BUILD_TESTS=ON >/dev/null
 
 info "Building all plugin formats + unit tests"
-TARGETS="BQST_VST3 BQST_Standalone BqstDspTests BqstChainTests BqstCreamTests BqstGritLabTests"
+TARGETS="BQST_VST3 BQST_Standalone BqstDspTests BqstChainTests BqstCreamTests BqstGritLabTests BqstTubeTests"
 if [ "$(uname)" = "Darwin" ]; then
     # An AU-only compile break used to survive every pre-release check.
     # The needle layer tests exist only on macOS.

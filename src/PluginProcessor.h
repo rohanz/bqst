@@ -12,6 +12,7 @@
 #include "BqtDsp.h"
 #include "BqtLegacyGrit.h"
 #include "BqtMetering.h"
+#include "BqtTubeModel.h"
 
 // Set by the BqstChainTests target, which links the processor without the editor or its binary
 // assets so DSP behaviour can be asserted headlessly.
@@ -50,7 +51,7 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    // Deliberately a single program. Serving the seven factory presets as host programs was
+    // Deliberately a single program. Serving the factory presets as host programs was
     // tried and reverted: setCurrentProgram has to write parameters, which then races APVTS
     // state restore, and pluginval caught it as parameters not being restored by
     // setStateInformation. A host calling setCurrentProgram around session load could clobber
@@ -122,6 +123,8 @@ private:
         bool eqBypassed = false;
         bool satBypassed = false;
         bool vintage = false;
+        // Effective bqt::SaturationType per side: Tube when satTube is on, otherwise that side's
+        // SatType. So a Tube on/off change is adopted through the fade like a Cream/Grit change.
         std::array<int, 2> satType { 0, 0 };
         // Effective shelf frequency indices, with EQ Link already applied (side B = side A's), so
         // a link toggle that changes B's frequency is adopted through the fade like any switch.
@@ -177,6 +180,16 @@ private:
     // Cream's model (tone shaping, colour ramp and DC blocker are internal), one per side.
     std::array<bqt::CreamModel, 2> creamModels;
     std::array<bqt::GritLabModel, 2> gritLabModels;
+    // Tube's model, one per side (double precision, oversampled rate), and its per-rate tables for every
+    // rate the saturation can run at, built in prepareToPlay so the audio thread only selects.
+    std::array<bqt::TubeModel, 2> tubeModels;
+    // Tube's compensation rise slew per side (control rate). Restarts at its target whenever the side's Tube path
+    // did not run in a block.
+    std::array<bqt::TubeCompSlew, 2> tubeCompSlew;
+    // Tube's per-sample compensation ramp and control-block phase per side, kept across host blocks so the control
+    // blocks (knob updates and slew steps) stay fixed in host time for any host block size. Resets with tubeCompSlew.
+    std::array<bqt::TubeAutoGainRamp, 2> tubeAutoGain;
+    bqt::TubeRateTables tubeTables;
     std::array<std::unique_ptr<juce::dsp::Oversampling<float>>, 3> oversamplers;
     std::array<juce::AudioBuffer<float>, 2> dryBuffers;
     juce::AudioBuffer<float> bypassDryBuffer;
@@ -230,6 +243,7 @@ private:
         std::atomic<float>* osRender = nullptr;
         std::atomic<float>* eqLink = nullptr;
         std::atomic<float>* satLink = nullptr;
+        std::atomic<float>* satTube = nullptr;
     } paramPtrs;
 
     // Linking happens here rather than in the editor: while a group is linked, side B reads side

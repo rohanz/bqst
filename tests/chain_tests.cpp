@@ -20,6 +20,8 @@
 #include <vector>
 
 int runGritPrecisionTests();
+int runTubeTests();
+int runDriveSweepTests();
 
 namespace
 {
@@ -525,7 +527,31 @@ void runEditorLogicTests()
         check(! shouldMirrorLinkedEdit(false, true, false), "a gesture without mirroring active does not mirror");
         check(! shouldMirrorLinkedEdit(true, true, true), "the mirrored write does not mirror back");
 
-        check(nextSatTypeIndex(0) == 1 && nextSatTypeIndex(1) == 0, "sat type toggles between cream and grit");
+        check(nextSatTypeIndex(0) == 1 && nextSatTypeIndex(1) == 2 && nextSatTypeIndex(2) == 0,
+              "sat type cycles cream -> grit -> tube -> cream");
+        check(displayedSatTypeIndex(false, 0) == 0 && displayedSatTypeIndex(false, 1) == 1
+                  && displayedSatTypeIndex(true, 0) == 2 && displayedSatTypeIndex(true, 1) == 2,
+              "the display reads Tube first, then side A's type");
+        check(satTypeClickWrites(0) == ParameterSnapshot { { "aSatType", 1.0f }, { "bSatType", 1.0f } },
+              "cream -> grit sets both sides to Grit");
+        check(satTypeClickWrites(1) == ParameterSnapshot { { "satTube", 1.0f } }, "grit -> tube only turns Tube on");
+        check(satTypeClickWrites(2) == ParameterSnapshot { { "satTube", 0.0f }, { "aSatType", 0.0f }, { "bSatType", 0.0f } },
+              "tube -> cream turns Tube off and both sides to Cream");
+        {
+            // Applying each click's writes to a stored state lands on the next type every time.
+            std::map<juce::String, float> stored { { "aSatType", 0.0f }, { "bSatType", 0.0f }, { "satTube", 0.0f } };
+            auto shown = [&stored] { return displayedSatTypeIndex(stored["satTube"] > 0.5f, juce::roundToInt(stored["aSatType"])); };
+            auto cycled = true;
+            for (int click = 0; click < 6; ++click)
+            {
+                const auto before = shown();
+                for (const auto& [id, value] : satTypeClickWrites(before))
+                    stored[id] = value;
+                cycled = cycled && shown() == nextSatTypeIndex(before)
+                         && juce::exactlyEqual(stored["aSatType"], stored["bSatType"]);
+            }
+            check(cycled, "each click's writes land on the next type, both sides kept equal");
+        }
     }
 
     // Linking lives in the processor; the editor only re-points side B's controls and mirrors
@@ -1606,6 +1632,8 @@ int main()
 
     runLinkTests();
     failures += runGritPrecisionTests();
+    failures += runTubeTests();
+    failures += runDriveSweepTests();
 
     if (failures == 0)
     {

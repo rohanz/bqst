@@ -86,6 +86,7 @@ void BqtAudioProcessor::cacheParameterPointers()
     paramPtrs.osRender   = get("osRender");
     paramPtrs.eqLink     = get("eqLink");
     paramPtrs.satLink    = get("satLink");
+    paramPtrs.satTube    = get("satTube");
 }
 
 size_t BqtAudioProcessor::eqSourceSide(size_t side) const
@@ -170,6 +171,11 @@ void BqtAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     structuralStep = static_cast<float>(1.0 / juce::jmax(1.0, structuralFadeSeconds * sampleRate));
 
     updateFilters();
+    // Tube: tables for host x 1/2/4/8 here (message thread). updateSaturationToneFilters, here and on the
+    // audio thread at structural changes, calls TubeModel::prepare, which only selects from them.
+    tubeTables.build(sampleRate);
+    for (auto& model : tubeModels)
+        model.useTables(&tubeTables);
     updateSaturationToneFilters();
 
     // Set the saturation-side smoothers to the oversampled rate they will actually be consumed
@@ -223,7 +229,7 @@ void BqtAudioProcessor::updateSaturationToneFilters()
     for (int side = 0; side < 2; ++side)
     {
         const auto sideIndex = static_cast<size_t>(side);
-        // Fitted broad top shelf (tools/cream_model), shared by both saturation types.
+        // Fitted broad top shelf (tools/cream_model), shared by all three saturation types.
         *filters[sideIndex].vintage.coefficients = ArrayCoeffs::makeHighShelf(
             currentSampleRate, static_cast<float>(bqt::cream::vintageHz), static_cast<float>(bqt::cream::vintageQ),
             dbToGain(vintageEnabled != 0 ? static_cast<float>(bqt::cream::vintageDb) : 0.0f));
@@ -238,6 +244,7 @@ void BqtAudioProcessor::updateSaturationToneFilters()
         *filters[sideIndex].hybridCapturedVintage.coefficients = gritVintage;
         creamModels[sideIndex].prepare(currentSampleRate);
         gritLabModels[sideIndex].prepare(currentSampleRate);
+        tubeModels[sideIndex].prepare(currentSampleRate);
         filters[sideIndex].legacy.configure(currentSampleRate, false);
     }
 }
@@ -255,6 +262,12 @@ void BqtAudioProcessor::resetSaturationState()
 
     for (auto& model : creamModels)
         model.reset();
+    for (auto& model : tubeModels)
+        model.reset();
+    for (auto& slew : tubeCompSlew)
+        slew.reset();
+    for (auto& ramp : tubeAutoGain)
+        ramp.reset();
 
     for (auto& side : filters)
         side.legacy.resetDC();
@@ -269,11 +282,14 @@ BqtAudioProcessor::StructuralConfig BqtAudioProcessor::readStructuralConfig() co
     config.satBypassed = loadFlag(paramPtrs.satBypass);
     config.vintage = loadFlag(paramPtrs.vintage);
     config.oversamplingIndex = getActiveOversamplingIndex();
+    const auto tube = loadFlag(paramPtrs.satTube);
 
     for (size_t side = 0; side < 2; ++side)
     {
         const auto eqSource = eqSourceSide(side);
-        config.satType[side] = loadChoice(paramPtrs.satType[side]);
+        config.satType[side] = tube ? static_cast<int>(bqt::SaturationType::tube)
+                                    : juce::jlimit(0, static_cast<int>(bqt::SaturationType::transformer),
+                                                   loadChoice(paramPtrs.satType[side]));
         config.lowFreq[side] = juce::jlimit(0, static_cast<int>(bqt::lowShelfFrequenciesHz.size()) - 1,
                                             loadChoice(paramPtrs.lowFreq[eqSource]));
         config.highFreq[side] = juce::jlimit(0, static_cast<int>(bqt::highShelfFrequenciesHz.size()) - 1,
@@ -424,13 +440,19 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
                           || driveAmount[smoothIndex].getTargetValue() > 0.0f;
     const auto mixActive = saturationMix[smoothIndex].getCurrentValue() > 0.0f
                         || saturationMix[smoothIndex].getTargetValue() > 0.0f;
-
     // Vintage applies its full shelf at every Drive, so with Vintage on the wet path also runs at
     // Drive 0. There the model, tone filters, shapers and DC blockers are exact identities and the
     // autogain is exactly unity, so the wet signal is exactly the shelf.
     const auto vintageOn = activeConfig.vintage;
+    const auto wetPathRuns = (driveActive || vintageOn) && mixActive;
+    // Tube's compensation slew, ramp and control-block phase restart after any block without the Tube path.
+    if (! wetPathRuns || satType != bqt::SaturationType::tube)
+    {
+        tubeCompSlew[smoothIndex].reset();
+        tubeAutoGain[smoothIndex].reset();
+    }
 
-    if ((driveActive || vintageOn) && mixActive)
+    if (wetPathRuns)
     {
         // Sized to preparedBlockSize * 8 in prepareToPlay, and processBlock chunks to
         // preparedBlockSize, so 8x oversampling is an exact ceiling. No audio-thread realloc.
@@ -442,6 +464,7 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
 
         auto& sideFilters = filters[smoothIndex];
         const auto isDensity = satType == bqt::SaturationType::density;
+        const auto isTube = satType == bqt::SaturationType::tube;
 
         // Grit's coloration filters are blended toward their input by a drive-derived amount so
         // the stage converges to unity as drive -> 0: the branch is gated on drive being non-zero,
@@ -454,6 +477,19 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
         auto autoGain = 1.0f;
         auto capturedAlignment = 1.0f;
         auto capturedColor = 0.0f;
+        // Tube: its control block is fixed in host time (16 host samples, i.e. 16 x the oversampling factor at
+        // the oversampled rate), so its per-block knob work does not grow with oversampling. The control-block
+        // phase persists across host blocks (in tubeAutoGain), so knob updates and slew steps fall on the same
+        // host samples whatever the host block size. Its compensation goes through the rise slew once per block
+        // (bqt::TubeCompSlew, in host time, one full control block per step) and ramps linearly per sample across
+        // each block, from where the previous ramp was heading to the slewed value predicted for the next block's
+        // start, instead of stepping. Cream and Grit keep their 16-sample steps.
+        const auto oversamplingFactor = activeConfig.oversamplingIndex >= 0 ? 2 << activeConfig.oversamplingIndex : 1;
+        const auto tubeControlInterval = controlRateInterval * oversamplingFactor;
+        const auto hostRate = currentSampleRate / static_cast<double>(oversamplingFactor);
+        auto& tubeRamp = tubeAutoGain[smoothIndex];
+        if (tubeRamp.phase >= tubeControlInterval)
+            tubeRamp.phase = 0;
 
         for (int sample = 0; sample < numSamples; ++sample)
         {
@@ -465,7 +501,30 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
             const auto autoGainAmount = autoGainBlend[smoothIndex].getNextValue();
 
             // Refresh drive-dependent controls and static wet compensation at the control rate.
-            if (sample % controlRateInterval == 0)
+            if (isTube)
+            {
+                if (tubeRamp.phase == 0)
+                {
+                    auto ahead = driveAmount[smoothIndex];
+                    const auto driveNext = ahead.skip(tubeControlInterval);
+                    auto& slew = tubeCompSlew[smoothIndex];
+                    const auto fromDb = slew.advance(
+                        bqt::TubeModel::compDbForKnob(static_cast<double>(drive) * 18.0),
+                        controlRateInterval, hostRate);
+                    const auto toDb = slew.peek(
+                        bqt::TubeModel::compDbForKnob(static_cast<double>(driveNext) * 18.0),
+                        controlRateInterval, hostRate);
+                    // The first block after a reset starts at the slewed (= table) value; later ones continue the
+                    // previous ramp's end point exactly.
+                    const auto from = tubeRamp.started ? tubeRamp.target : static_cast<float>(std::pow(10.0, fromDb / 20.0));
+                    tubeRamp.start(from, static_cast<float>(std::pow(10.0, toDb / 20.0)), tubeControlInterval);
+                    tubeModels[smoothIndex].setKnob(static_cast<double>(drive) * 18.0);
+                }
+                if (++tubeRamp.phase == tubeControlInterval)
+                    tubeRamp.phase = 0;
+                autoGain = tubeRamp.next();
+            }
+            else if (sample % controlRateInterval == 0)
             {
                 if (isDensity)
                 {
@@ -490,6 +549,15 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
             {
                 value = static_cast<float>(creamModels[smoothIndex].process(value));
                 value += (sideFilters.vintage.processSample(value) - value) * vintageAmount;
+            }
+            else if (isTube)
+            {
+                // The model runs in double. Vintage is the same shared top shelf as Cream's, on the
+                // saturated signal only, but at full strength at every Drive (no colour ramp). Vintage
+                // and type changes are structural, so switching either goes through the fade.
+                value = static_cast<float>(tubeModels[smoothIndex].process(static_cast<double>(value)));
+                if (vintageOn)
+                    value = sideFilters.vintage.processSample(value);
             }
             else
             {
@@ -526,6 +594,10 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
     else
     {
         gritLabModels[smoothIndex].reset();
+        // Tube restarts from rest after its wet path stops (Mix 0, or Drive 0 with Vintage off), as the reference
+        // does at knob 0: the Drive ramp may never hand the model knob 0, and its charge must not replay on
+        // re-entry. Its compensation slew is reset above.
+        tubeModels[smoothIndex].reset();
         // Saturation inactive this block: still advance the smoothers so re-engaging is smooth.
         driveAmount[smoothIndex].skip(numSamples);
         driveGain[smoothIndex].skip(numSamples);

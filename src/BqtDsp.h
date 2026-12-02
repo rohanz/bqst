@@ -16,10 +16,13 @@ enum class ChannelMode
     midSide = 1
 };
 
+// The SatType parameters hold only density/transformer (Cream/Grit). Tube is selected by the global
+// satTube parameter and never stored in SatType; it exists here as the processor's effective type.
 enum class SaturationType
 {
     density = 0,
-    transformer = 1
+    transformer = 1,
+    tube = 2
 };
 
 enum class OversamplingChoice
@@ -171,6 +174,8 @@ inline float transformerSaturate(float sample, float drive01)
     return transformerSaturate(sample, makeTransformerControls(drive01));
 }
 
+// Static wet makeup gain for Cream and Grit. Tube's comes from TubeModel::compDbForKnob through its rise slew
+// (TubeCompSlew), applied in the processor.
 inline float saturationAutoGain(float drive01, SaturationType type)
 {
     if (drive01 <= 0.0f)

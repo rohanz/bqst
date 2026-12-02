@@ -34,5 +34,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout BqtAudioProcessor::createPar
         params.push_back(std::make_unique<juce::AudioParameterFloat>(prefix + "OutputTrim", label + " Output", juce::NormalisableRange<float>(-16.0f, 16.0f, 0.1f), 0.0f));
     }
 
+    // Appended after every existing parameter so saved sessions and automation keep their meaning.
+    // On, both sides run Tube whatever their SatType says (SatType stays the two-choice Cream/Grit);
+    // a session or preset without this parameter loads with it off. Users see the type as "Bloom";
+    // the ID and code keep the internal name Tube.
+    params.push_back(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { "satTube", 2 }, "Bloom", false));
+
     return { params.begin(), params.end() };
 }
