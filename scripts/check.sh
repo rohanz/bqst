@@ -39,6 +39,17 @@ PRODUCT_NAME="BQST"
 # Only the freshly built artefact: a search of the whole build tree once picked a stale snapshot.
 VST3=$(find "$BUILD_DIR/BQST_artefacts" -name "$PRODUCT_NAME.vst3" -type d 2>/dev/null | head -1)
 
+# The bundle straight out of the build must carry a valid (ad-hoc) signature, or hosts refuse it.
+if [ "$(uname)" = "Darwin" ] && [ -n "$VST3" ]; then
+    info "Verifying the VST3 bundle signature"
+    codesign --verify --deep --strict "$VST3"
+    AU="$BUILD_DIR/BQST_artefacts/Release/AU/$PRODUCT_NAME.component"
+    if [ -d "$AU" ]; then
+        info "Verifying the AU bundle signature"
+        codesign --verify --deep --strict "$AU"
+    fi
+fi
+
 # pluginval is a release gate, so a missing binary must fail rather than quietly pass. Set
 # SKIP_PLUGINVAL=1 to opt out deliberately; the final message then says so.
 if [ -x "$PLUGINVAL" ] && [ -n "$VST3" ]; then

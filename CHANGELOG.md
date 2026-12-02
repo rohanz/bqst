@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Developers: the VST3 and AU straight out of the build tree now carry a valid bundle signature
+  (the VST3 was signed before its moduleinfo.json was written; a relinked AU kept only its
+  linker signature); scripts/check.sh verifies both.
+
 ## 1.3.3
 
 - While bypassed, the VU needles fall smoothly to the left stop and stay there; releasing bypass

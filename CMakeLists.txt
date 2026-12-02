@@ -76,6 +76,23 @@ juce_add_plugin(BQST
     COPY_PLUGIN_AFTER_BUILD FALSE
 )
 
+# JUCE's VST3 post-build steps ad-hoc sign the bundle when it does not verify and only then write
+# Contents/Resources/moduleinfo.json. When the binary is not already linker-signed (any universal
+# build: the x86_64 slice is not), that signature seals the bundle without moduleinfo.json and
+# `codesign --verify` then reports a sealed resource missing, which hosts refuse to load. Re-run
+# JUCE's own check after the manifest step, so the bundle is re-signed with it. The AU gets the same
+# check: a relink leaves only the linker's signature on its binary, which does not seal the bundle.
+if (APPLE)
+    foreach(bundle_target IN ITEMS BQST_VST3 BQST_AU)
+        if (TARGET ${bundle_target})
+            add_custom_command(TARGET ${bundle_target} POST_BUILD
+                COMMAND "${CMAKE_COMMAND}" "-Dsrc=$<TARGET_BUNDLE_DIR:${bundle_target}>"
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/external/JUCE/extras/Build/CMake/checkBundleSigning.cmake"
+                VERBATIM)
+        endif()
+    endforeach()
+endif()
+
 target_sources(BQST
     PRIVATE
         src/PluginProcessor.cpp
