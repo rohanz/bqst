@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Developers: the VU needle test's on-screen cadence checks now run only where a bare layer on
+  the same display reaches the screen at its refresh rate; elsewhere (a hosted CI runner) they
+  are skipped, counted and reported, and every other check still runs.
+
 ## 1.4.0
 
 - New saturation type, bloom: valve-style saturation, from gentle warmth to heavy drive. The

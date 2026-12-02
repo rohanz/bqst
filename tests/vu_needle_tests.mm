@@ -20,6 +20,8 @@
 //  - on screen (needs Screen Recording permission, else skipped): the window server shows a new
 //    needle picture at every refresh while the message thread is stalled or throttled to 30/s,
 //    a painted-needle control freezes, and a window moved to another screen rebinds the clock;
+//    on a display that cannot present a bare layer at its refresh rate (a virtual CI display)
+//    the cadence checks are skipped and counted, with a message; the rest still run;
 //  - teardown with the clock ticking and audio running: rapid open/close, peer changes, editor
 //    closed, plugin destroyed. Run under AddressSanitizer/ThreadSanitizer for the new code.
 
@@ -143,6 +145,22 @@ void check(bool condition, const juce::String& what)
         ++failures;
         std::cerr << "FAIL: " << what << "\n";
     }
+}
+
+// Set by the on-screen proof's display probe, which uses none of the code under test. A display
+// that cannot present a bare layer change at its refresh rate (a hosted CI runner's virtual one
+// claims 60 Hz and shows about 20 pictures a second) makes every cadence check meaningless, so
+// those checks are skipped there and counted; nothing else is.
+bool displayPresentsAtRate = true;
+int skippedCadenceChecks = 0;
+
+// A check that holds only on a display that presents at its refresh rate.
+void checkCadence(bool condition, const juce::String& what)
+{
+    if (displayPresentsAtRate)
+        return check(condition, what);
+    ++skippedCadenceChecks;
+    std::cout << "  skipped (no display-rate presentation): " << what << "\n";
 }
 
 bool near(float a, float b, float tolerance) { return std::abs(a - b) <= tolerance; }
@@ -1060,6 +1078,35 @@ void teardown()
     [window close];
 }
 
+// The display probe: a plain layer stepped to a new grey on every refresh by the test's own
+// display link. Nothing of the plugin is involved, so a broken needle clock cannot switch off
+// its own checks.
+struct DisplayProbe
+{
+    CALayer* layer = nil;
+    std::atomic<int> ticks { 0 };
+    std::atomic<double> refreshHz { 0.0 };
+};
+
+CVReturn displayProbeTick(CVDisplayLinkRef, const CVTimeStamp*, const CVTimeStamp* outputTime, CVOptionFlags, CVOptionFlags*, void* context)
+{
+    auto& probe = *static_cast<DisplayProbe*>(context);
+    if (outputTime != nullptr && outputTime->videoRefreshPeriod > 0 && (outputTime->flags & kCVTimeStampVideoRefreshPeriodValid) != 0)
+        probe.refreshHz.store(static_cast<double>(outputTime->videoTimeScale) / static_cast<double>(outputTime->videoRefreshPeriod));
+    // 24 greys two 8-bit steps apart: consecutive pictures always differ, and the change is faint.
+    const auto step = probe.ticks.fetch_add(1) % 24;
+    @autoreleasepool
+    {
+        [CATransaction begin];
+        [CATransaction setDisableActions: YES];
+        CGColorRef grey = CGColorCreateGenericGray(0.4 + step / 128.0, 1.0);
+        probe.layer.backgroundColor = grey;
+        CGColorRelease(grey);
+        [CATransaction commit];
+    }
+    return kCVReturnSuccess;
+}
+
 // The proof that matters: with the editor in a real window on screen, the needle reaches the
 // screen at the display's refresh rate while the message thread is stalled outright, and while it
 // is throttled to 30 events a second. Presentation is measured by the window server itself: a
@@ -1093,6 +1140,137 @@ void presentation(BqtAudioProcessor& processor)
             const auto area = screen.visibleFrame;
             return NSMakeRect(NSMaxX(area) - width - 20, NSMinY(area) + 20, width, height);
         };
+
+        // Completion handlers run on other queues: hand results over through semaphores.
+        const auto waitFor = [](dispatch_semaphore_t done)
+        {
+            while (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) != 0)
+                pump(0.01);
+        };
+        __block SCShareableContent* shareable = nil;
+        dispatch_semaphore_t listed = dispatch_semaphore_create(0);
+        [SCShareableContent getShareableContentExcludingDesktopWindows: NO onScreenWindowsOnly: YES
+                                                     completionHandler: ^(SCShareableContent* c, NSError*) { shareable = c; dispatch_semaphore_signal(listed); }];
+        waitFor(listed);
+        NSArray<SCDisplay*>* displays = shareable.displays;
+        // A capture of the display itself, as composited for scan-out (not the window's own
+        // surface, which can update more often than the screen refreshes), cropped to `area`
+        // (window points, top-left origin). No stream if the window's display is not listed.
+        struct Capture { bool displayListed = false; SCStream* stream = nil; NSError* startError = nil; };
+        const auto startCapture = [&](NSWindow* w, juce::Rectangle<float> area, BqstNeedleCaptureOutput* output)
+        {
+            Capture result;
+            NSScreen* screen = w.screen;
+            const auto screenId = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+            SCDisplay* captured = nil;
+            for (SCDisplay* candidate in displays)
+                if (candidate.displayID == screenId)
+                    captured = candidate;
+            result.displayListed = captured != nil;
+            if (captured == nil)
+                return result;
+            SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay: captured excludingWindows: @[]];
+            SCStreamConfiguration* config = [SCStreamConfiguration new];
+            // Display points, top-left origin; Cocoa window frames are bottom-left, global.
+            const auto frame = w.frame;
+            config.sourceRect = CGRectMake(NSMinX(frame) - NSMinX(screen.frame) + area.getX(),
+                                           NSMaxY(screen.frame) - NSMaxY(frame) + area.getY(),
+                                           area.getWidth(), area.getHeight());
+            config.width = static_cast<size_t>(area.getWidth() * w.backingScaleFactor);
+            config.height = static_cast<size_t>(area.getHeight() * w.backingScaleFactor);
+            config.minimumFrameInterval = CMTimeMake(1, 480);
+            config.queueDepth = 8;
+            config.showsCursor = NO;
+            config.pixelFormat = kCVPixelFormatType_32BGRA;
+            result.stream = [[SCStream alloc] initWithFilter: filter configuration: config delegate: nil];
+            dispatch_queue_t queue = dispatch_queue_create("bqst.test.capture", DISPATCH_QUEUE_SERIAL);
+            [result.stream addStreamOutput: output type: SCStreamOutputTypeScreen sampleHandlerQueue: queue error: nil];
+            __block NSError* startError = nil;
+            dispatch_semaphore_t started = dispatch_semaphore_create(0);
+            [result.stream startCaptureWithCompletionHandler: ^(NSError* e) { startError = e; dispatch_semaphore_signal(started); }];
+            waitFor(started);
+            result.startError = startError;
+            return result;
+        };
+        const auto stopCapture = [&](SCStream* stream)
+        {
+            dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
+            [stream stopCaptureWithCompletionHandler: ^(NSError*) { dispatch_semaphore_signal(stopped); }];
+            waitFor(stopped);
+        };
+
+        // Before any of the plugin exists, with nothing else going on: does this display show a
+        // change on every refresh at all? The display probe's layer, at the corner the editor
+        // will take on the same screen, captured exactly as the needle is below. Threshold: 80% of the refresh rate, the lowest
+        // rate any cadence check below demands (so under it none of them could pass, whatever the
+        // needle does). A real 60 Hz display measures 59-60/s here; the hosted CI runner's
+        // display, which claims 60 Hz, shows about 20/s (a third). Up to three attempts, so a
+        // momentary hitch on a real display does not skip anything.
+        {
+            const auto editorFrame = placeOn(fastest);
+            NSWindow* probeWindow = makeHostWindow(NSMakeRect(NSMinX(editorFrame), NSMinY(editorFrame), 96, 64));
+            probeWindow.level = NSFloatingWindowLevel;
+            NSView* view = probeWindow.contentView;
+            view.wantsLayer = YES;
+            DisplayProbe probe;
+            probe.layer = [CALayer layer];
+            probe.layer.frame = view.bounds;
+            [view.layer addSublayer: probe.layer];
+            [probeWindow orderFrontRegardless];
+            pump(0.3);
+
+            JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wdeprecated-declarations")
+            CVDisplayLinkRef link = nullptr;
+            const auto displayId = [probeWindow.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+            if (CVDisplayLinkCreateWithCGDisplay(displayId, &link) != kCVReturnSuccess)
+                link = nullptr;
+            if (link != nullptr)
+            {
+                CVDisplayLinkSetOutputCallback(link, displayProbeTick, &probe);
+                CVDisplayLinkStart(link);
+            }
+            BqstNeedleCaptureOutput* probeOutput = [BqstNeedleCaptureOutput new];
+            const auto capture = startCapture(probeWindow, { 0.0f, 0.0f, 96.0f, 64.0f }, probeOutput);
+            if (link != nullptr && capture.stream != nil && capture.startError == nil)
+            {
+                pump(0.3);
+                auto best = 0.0, refreshHz = 0.0;
+                for (int attempt = 0; attempt < 3; ++attempt)
+                {
+                    probeOutput->pictures.store(0);
+                    probeOutput->measuring.store(true);
+                    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                    std::this_thread::sleep_for(std::chrono::seconds(1));
+                    const auto seconds = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
+                    probeOutput->measuring.store(false);
+                    best = std::max(best, probeOutput->pictures.load() / seconds);
+                    refreshHz = probe.refreshHz.load();
+                    if (refreshHz <= 0.0 || best >= 0.8 * refreshHz)
+                        break;
+                }
+                displayPresentsAtRate = refreshHz <= 0.0 || best >= 0.8 * refreshHz;
+                if (displayPresentsAtRate)
+                    std::cout << "display probe: a bare layer reaches the screen at " << best << "/s of " << refreshHz << " Hz\n";
+                else
+                    std::cout << "skipped: no display-rate presentation (measured " << best << "/s of " << refreshHz
+                              << " Hz); the cadence checks below are not run\n";
+            }
+            else
+            {
+                std::cout << "display probe could not run: every cadence check runs\n";
+            }
+            if (capture.stream != nil && capture.startError == nil)
+                stopCapture(capture.stream);
+            if (link != nullptr)
+            {
+                CVDisplayLinkStop(link);
+                CVDisplayLinkRelease(link);
+            }
+            JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+            [probeWindow close];
+            pump(0.1);
+        }
+
         NSWindow* window = makeHostWindow(placeOn(fastest));
         window.level = NSFloatingWindowLevel;
         [window orderFrontRegardless];
@@ -1119,55 +1297,17 @@ void presentation(BqtAudioProcessor& processor)
 
         // Capture the left meter's area (host-view points = window points here).
         const auto clip = meters[0]->nativeNeedleProbe().clip;
-        // Completion handlers run on other queues: hand results over through semaphores.
-        const auto waitFor = [](dispatch_semaphore_t done)
-        {
-            while (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) != 0)
-                pump(0.01);
-        };
-        __block SCShareableContent* shareable = nil;
-        dispatch_semaphore_t listed = dispatch_semaphore_create(0);
-        [SCShareableContent getShareableContentExcludingDesktopWindows: NO onScreenWindowsOnly: YES
-                                                     completionHandler: ^(SCShareableContent* c, NSError*) { shareable = c; dispatch_semaphore_signal(listed); }];
-        waitFor(listed);
-        // The display itself, as composited for scan-out (not the window's own surface, which
-        // can update more often than the screen refreshes), cropped to the meter.
-        NSScreen* screen = window.screen;
-        const auto screenId = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-        SCDisplay* captured = nil;
-        for (SCDisplay* candidate in shareable.displays)
-            if (candidate.displayID == screenId)
-                captured = candidate;
-        check(captured != nil, "capture: the window's display listed");
-        if (captured == nil)
+        BqstNeedleCaptureOutput* output = [BqstNeedleCaptureOutput new];
+        const auto capture = startCapture(window, clip, output);
+        check(capture.displayListed, "capture: the window's display listed");
+        if (! capture.displayListed)
         {
             counter.reset();
             editor.reset();
             [window close];
             return;
         }
-        SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay: captured excludingWindows: @[]];
-        SCStreamConfiguration* config = [SCStreamConfiguration new];
-        // Display points, top-left origin; Cocoa window frames are bottom-left, global.
-        const auto frame = window.frame;
-        config.sourceRect = CGRectMake(NSMinX(frame) - NSMinX(screen.frame) + clip.getX(),
-                                       NSMaxY(screen.frame) - NSMaxY(frame) + clip.getY(),
-                                       clip.getWidth(), clip.getHeight());
-        config.width = static_cast<size_t>(clip.getWidth() * window.backingScaleFactor);
-        config.height = static_cast<size_t>(clip.getHeight() * window.backingScaleFactor);
-        config.minimumFrameInterval = CMTimeMake(1, 480);
-        config.queueDepth = 8;
-        config.showsCursor = NO;
-        config.pixelFormat = kCVPixelFormatType_32BGRA;
-        BqstNeedleCaptureOutput* output = [BqstNeedleCaptureOutput new];
-        SCStream* stream = [[SCStream alloc] initWithFilter: filter configuration: config delegate: nil];
-        dispatch_queue_t queue = dispatch_queue_create("bqst.test.capture", DISPATCH_QUEUE_SERIAL);
-        [stream addStreamOutput: output type: SCStreamOutputTypeScreen sampleHandlerQueue: queue error: nil];
-        __block NSError* startError = nil;
-        dispatch_semaphore_t started = dispatch_semaphore_create(0);
-        [stream startCaptureWithCompletionHandler: ^(NSError* e) { startError = e; dispatch_semaphore_signal(started); }];
-        waitFor(started);
-        check(startError == nil, "capture started");
+        check(capture.startError == nil, "capture started");
         pump(0.5);
 
         struct Measured { double pictures, presents, callbacks, gapMs, refreshHz; };
@@ -1211,10 +1351,11 @@ void presentation(BqtAudioProcessor& processor)
         const auto atDisplayRate = [&](const Measured& m, const juce::String& label)
         {
             const auto period = 1000.0 / m.refreshHz;
-            check(m.pictures >= 0.9 * m.refreshHz, label + ": needle pictures reach the screen at display rate");
+            checkCadence(m.pictures >= 0.9 * m.refreshHz, label + ": needle pictures reach the screen at display rate");
             check(m.pictures <= 1.03 * m.refreshHz + 1.0, label + ": pictures counted are display frames, not commits");
-            check(m.presents >= 0.95 * m.refreshHz, label + ": clock presents at display rate");
-            check(m.gapMs <= 3.5 * period, label + ": no long gap on screen (" + juce::String(m.gapMs, 1) + " ms)");
+            // The clock's commits wait on the window server, so they too are held to its rate.
+            checkCadence(m.presents >= 0.95 * m.refreshHz, label + ": clock presents at display rate");
+            checkCadence(m.gapMs <= 3.5 * period, label + ": no long gap on screen (" + juce::String(m.gapMs, 1) + " ms)");
         };
 
         const auto stalled = measure("message thread stalled 2 s", [] { std::this_thread::sleep_for(std::chrono::seconds(2)); });
@@ -1243,10 +1384,10 @@ void presentation(BqtAudioProcessor& processor)
         {
             const auto fall = measure("bypass fall, message thread stalled 0.15 s",
                                       [] { std::this_thread::sleep_for(std::chrono::milliseconds(150)); });
-            check(fall.pictures >= 0.8 * fall.refreshHz, "bypass fall: needle pictures reach the screen at display rate");
+            checkCadence(fall.pictures >= 0.8 * fall.refreshHz, "bypass fall: needle pictures reach the screen at display rate");
             // The clock commits changed readings only, and the feed publishes about every 10 ms
             // with scheduling jitter, so in nine frames one may bring no new reading.
-            check(fall.presents >= 0.8 * fall.refreshHz, "bypass fall: clock presents at display rate");
+            checkCadence(fall.presents >= 0.8 * fall.refreshHz, "bypass fall: clock presents at display rate");
             // Still stalled (no event loop runs between these measurements) while the fall ends.
             measure("bypass fall ends, message thread stalled 2.5 s",
                     [] { std::this_thread::sleep_for(std::chrono::milliseconds(2500)); });
@@ -1267,8 +1408,8 @@ void presentation(BqtAudioProcessor& processor)
             // The rise from rest is the clock's too: display rate with the message thread stalled.
             const auto rise = measure("rise after bypass, message thread stalled 0.15 s",
                                       [] { std::this_thread::sleep_for(std::chrono::milliseconds(150)); });
-            check(rise.pictures >= 0.8 * rise.refreshHz, "rise after bypass: needle pictures reach the screen at display rate");
-            check(rise.presents >= 0.8 * rise.refreshHz, "rise after bypass: clock presents at display rate");
+            checkCadence(rise.pictures >= 0.8 * rise.refreshHz, "rise after bypass: needle pictures reach the screen at display rate");
+            checkCadence(rise.presents >= 0.8 * rise.refreshHz, "rise after bypass: clock presents at display rate");
         }
         pump(0.5);
         check(meters[0]->isNeedleNative(), "released: needles in the layer");
@@ -1318,7 +1459,7 @@ void presentation(BqtAudioProcessor& processor)
                     if (regionPictures == 0)
                         break;
                 }
-                check(withAbout.pictures >= 0.8 * withAbout.refreshHz, "About open: the left needle moves on screen at display rate");
+                checkCadence(withAbout.pictures >= 0.8 * withAbout.refreshHz, "About open: the left needle moves on screen at display rate");
                 check(regionPictures == 0, "About open: nothing of the needle shows inside the card");
                 output->regionW.store(0);
                 aboutCard->setVisible(false);
@@ -1361,9 +1502,7 @@ void presentation(BqtAudioProcessor& processor)
             break;
         }
 
-        dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
-        [stream stopCaptureWithCompletionHandler: ^(NSError*) { dispatch_semaphore_signal(stopped); }];
-        waitFor(stopped);
+        stopCapture(capture.stream);
 
         // Closed while ticking, with audio still running.
         counter.reset();
@@ -1391,7 +1530,7 @@ void presentation(BqtAudioProcessor& processor)
                 std::cout << "frame log during the stall: " << line << "\n";
             }
         }
-        check(stallLineFound, "frame log: a stalled second shows frames=0 with the needle at display rate");
+        checkCadence(stallLineFound, "frame log: a stalled second shows frames=0 with the needle at display rate");
         logFile.deleteFile();
     }
 }
@@ -1419,5 +1558,7 @@ int main()
     @autoreleasepool { teardown(); }
 
     std::cout << checks - failures << "/" << checks << " checks passed\n";
+    if (skippedCadenceChecks > 0)
+        std::cout << "skipped: " << skippedCadenceChecks << " display-rate checks (no display-rate presentation on this display)\n";
     return failures == 0 ? 0 : 1;
 }
