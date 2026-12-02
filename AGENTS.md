@@ -59,21 +59,44 @@ which is the same gate CI runs (`.github/workflows/ci.yml` runs `scripts/check.s
 every push and pull request):
 
 ```sh
-scripts/check.sh   # configure native arch, build VST3 + unit tests, run ctest, pluginval s10
+scripts/check.sh   # configure native arch, build VST3 + unit tests, run ctest, codesign --verify, pluginval s10
 ```
 
 Env overrides: `BUILD_DIR`, `STRICTNESS`, `PLUGINVAL`.
 
+The VST3 straight out of the build tree must pass `codesign --verify --deep --strict` (hosts refuse a
+broken seal). JUCE's post-build steps ad-hoc sign the bundle before writing
+`Contents/Resources/moduleinfo.json`; when the binary is not already linker-signed (every universal build)
+that seal then misses the file. `CMakeLists.txt` re-runs JUCE's signing check after the manifest step,
+and `scripts/check.sh` verifies the signature. The AU gets the same post-build check (a relink leaves only the
+linker's signature on its binary, which does not seal the bundle) and the same verification in check.sh.
+
 Unit tests live in `tests/dsp_tests.cpp` (pure `BqtDsp.h` helpers, no JUCE) and
-`tests/chain_tests.cpp` (the real processor through `processBlock`) and
-`tests/cream_model_tests.cpp` (the Cream model against its Python fixture), all gated by
-`BQST_BUILD_TESTS` and registered with CTest. `BqstGoldenRender` (not a CTest) renders
+`tests/chain_tests.cpp` (the real processor through `processBlock`; it also links
+`tests/grit_precision_tests.cpp` and `tests/tube_tests.cpp`) and
+`tests/cream_model_tests.cpp` (the Cream model against its Python fixture) and
+`tests/tube_model_tests.cpp` (`BqstTubeTests`, the bloom model, see Tube model workflow), all
+gated by `BQST_BUILD_TESTS` and registered with CTest. `BqstGoldenRender` (not a CTest) renders
 fixed scenarios to raw float32 for bit-exact refactor checks: render before, refactor,
-render after, `cmp`. Of its nine scenarios, 4, 8 and 9 use Grit; the other six are Cream/EQ
+render after, `cmp`. Each scenario is 382976 bytes (1 s, stereo, 48 kHz in 256-sample blocks).
+Scenarios 10–14 are Tube (bloom) and change whenever the Tube reference is re-exported; for
+Cream/Grit/EQ checks compare the first nine scenarios only
+(`head -c 3446784 out.f32 | shasum -a 256`). Of the first nine, 4, 8 and 9 use Grit; the other six are Cream/EQ
 only. The single-model Grit change in 1.3.1 changes only scenario 8 (formerly Legacy).
-Scenarios 1–7 and 9 remain byte-identical to 1.3.0. Native arm64 Release, Apple clang 21:
-full render SHA-256 `bbd7d81b8d461e764326d9cbbe1d79493ddad0554054a3d64a5741f779a3157c`
-(toolchain-specific). Run `scripts/check.sh` before handing off or releasing.
+Scenarios 1–7 and 9 remain byte-identical to 1.3.0 (1.3.1–1.3.3 full render SHA-256
+`bbd7d81b8d461e764326d9cbbe1d79493ddad0554054a3d64a5741f779a3157c`). Removing the Vintage
+fade-in (unreleased, after 1.3.3) changes only the two Vintage scenarios, 2 and 8, and only
+at start-up: every scenario starts with the Drive smoother at 0 ramping to its target over
+20 ms, and while Drive is below 6 dB Vintage is now at full strength instead of ramped.
+Scenario 2 (Cream 12 dB) differs for its first 11.8 ms; scenario 8 (Grit 12/6 dB) differs
+for its first 430 ms, peak 0.0073 in the ramp and under 1.3e-5 after 20 ms, because the
+differing Vintage history decays out through Grit's 5 Hz DC blocker. Everything after that,
+and scenarios 1, 3–7 and 9 entirely, is byte-identical. Adding bloom left scenarios 1–9
+byte-identical. Refitting Grit's Autogain table from program material (unreleased) changes
+only the three Grit scenarios, 4, 8 and 9 (all Autogain on); scenarios 1–3, 5–7 and 10–14
+are byte-identical. Native arm64 Release, Apple clang 21: SHA-256 of scenarios 1–9
+`e104fb6719335c54460dff0c6102b3c91d49fa755396ea96f62dcb9644a5bef4` (before the refit
+`267301f2a5cc5371938b2b9c0bd806c6f8a9c9945b093291d976059fe1655cda`; toolchain-specific). Run `scripts/check.sh` before handing off or releasing.
 
 ## Public macOS Release Signing
 
@@ -179,7 +202,11 @@ Important files:
 - `src/BqtDsp.h`: small DSP constants and inline saturation/autogain functions.
 - `src/BqtCreamModel.h`: the Cream saturation model (header-only, JUCE-free).
 - `src/BqtCreamParams.h`: GENERATED Cream constants, taper, autogain and Vintage tables; do not hand-edit (see Cream model workflow).
-- `tools/cream_model/`: uv project that fits and exports the Cream model. Not part of this repo: it is a private
+- `src/BqtTubeModel.h`: the Tube (bloom) saturation model (header-only, JUCE-free), its per-rate tables and
+  compensation slew.
+- `src/BqtTubeParams.h`: GENERATED Tube constants, valve tables, taper and compensation tables; do not hand-edit
+  (see Tube model workflow).
+- `tools/cream_model/`: uv project that fits and exports the Cream and Tube models. Not part of this repo: it is a private
   checkout of `rohanz/bqst-research` at this path (gitignored). Without it the plugin still builds and tests.
 - `src/BqtProcessorDsp.cpp`: audio processing, oversampling, EQ, saturation chain, metering, bypass crossfade.
 - `src/BqtParameterLayout.cpp`: APVTS parameter definitions, default values, parameter names visible to DAWs.
@@ -209,9 +236,19 @@ keep them:
   build a `juce::String` on the audio thread.
 - The static saturation tone filters are rebuilt only when the sample rate or the
   vintage flag changes (`updateSaturationToneFilters` early-returns otherwise).
-- Drive, pre-drive gain, mix and the drive-derived autogain are smoothed per
-  sample inside `processSide` (do not go back to `SmoothedValue::skip`, which
-  steps once per block and zippers on automation).
+  That rebuild can run on the audio thread (structural changes), and it calls
+  `TubeModel::prepare`, so everything rate-dependent for Tube is built in
+  `prepareToPlay` for every rate the saturation can run at (`TubeRateTables`: host
+  rate x 1/2/4/8; `TubeHeavyTables` once per process) and `prepare` only selects.
+  With shared tables `TubeModel` never builds or allocates: a rate that is not a
+  built one (e.g. a host whose `getSampleRate()` differs from `prepareToPlay`'s
+  rate) takes the nearest built rate's table, and before the first build it passes
+  the signal through. Only a model without shared tables (tests, tools) builds its
+  own; `TubeModel::ownTableBuilds` counts that, and the tests check it stays put.
+- Drive, pre-drive gain and mix are smoothed per sample inside `processSide` (do not go back to
+  `SmoothedValue::skip`, which steps once per block and zippers on automation). The drive-derived autogain is
+  re-evaluated from the smoothed Drive every 16 processing samples (Cream, Grit) or ramped per sample between
+  control blocks (bloom); the Autogain on/off blend is smoothed per sample.
 - Latency is reported off the audio thread: the audio thread only stores the new
   value in `currentLatencySamples` and raises `latencyNeedsReporting`; the
   processor's 20 Hz timer calls `setLatencySamples()` on the message thread
@@ -244,13 +281,15 @@ dry copy saved
        + 25% aligned captured branch (own tone/shapers/DC blocker, separate Vintage)
    Cream: Cream model (own emphasis, clipper, even-harmonic path, de-emphasis, DC blocker)
        -> vintage top rolloff, if enabled
+   Tube (bloom): Tube model (own filters, valve stages, transformer, colour; double precision)
+       -> vintage top rolloff (Cream's shelf), if enabled
 -> wet autogain
 -> mix with dry copy
 -> output trim
 ```
 
-Cream bypasses the pre-drive gain, the low guards and the shared DC blocker: the model takes
-the Drive knob through its own taper and carries its own tone shaping and DC blocker.
+Cream and Tube bypass the pre-drive gain, the low guards and the shared DC blocker: each model takes
+the Drive knob through its own taper and carries its own tone shaping and DC removal.
 
 Keep this order unless there is a strong reason to change it. In particular, autogain should not be inside the nonlinear waveshaper path. It should compensate the wet signal before dry/wet mix. Output trim is the final manual trim for the blended saturation side.
 
@@ -265,7 +304,7 @@ lowShelfFrequenciesHz  = { 74, 84, 98, 116, 131, 166, 230, 361 };
 highShelfFrequenciesHz = { 1600, 1800, 2100, 2500, 3400, 4800, 7100, 18000 };
 ```
 
-Shelf gain range is `+/-6 dB`. Shelf Q is `0.38`. Filters are JUCE IIR shelves. Frequencies are clamped to `0.42 * currentSampleRate` as a safety measure.
+Shelf gain range is `+/-6 dB`. Shelf Q is `0.38`. Coefficients come from `bqt::makeMatchedShelf` (`BqtDsp.h`, a matched shelf design) and run in JUCE IIR filters. Frequencies are clamped to `0.42 * currentSampleRate` as a safety measure.
 
 ## Oversampling
 
@@ -297,7 +336,18 @@ Saturation type values:
 ```cpp
 SaturationType::density     // UI label: Cream
 SaturationType::transformer // UI label: Grit
+SaturationType::tube        // UI label: bloom (effective type only, never stored in SatType)
 ```
+
+**Type parameters and compatibility.** `aSatType`/`bSatType` stay two-choice (Cream, Grit) so saved
+sessions, presets and host automation keep their meaning (adding a third choice would have moved every
+normalised value). The third type is called **bloom** everywhere a user sees it (faceplate, host parameter
+name, presets, help, manual, changelog); in code it is Tube (`bqt::TubeModel`, `SaturationType::tube`,
+`satTube`). The displayed lamp labels live in `bqt::editor::satTypeLabels`. Tube is the
+separate global bool `satTube` (host name "Bloom", appended after all older
+parameters): when on, both sides run Tube whatever their SatType says; a session or preset without it
+loads with it off. The processor resolves the effective type into `StructuralConfig::satType`, so every
+type change, including Tube on/off, goes through the structural fade.
 
 Drive parameter is `0..18 dB`. Internally:
 
@@ -307,7 +357,7 @@ pre-drive gain = driveDb * 0.40   // Grit only
 color = min(1, drive01 * 3)       // linear colouration ramp, full strength at 6 dB
 ```
 
-At `0 dB`, saturation is exactly bypassed. This is intentional. The curves must ramp continuously from zero drive; do not reintroduce fixed minimum saturation that turns on abruptly at `0.1 dB`.
+At `0 dB` with Vintage off, saturation is exactly bypassed. This is intentional. The curves must ramp continuously from zero drive; do not reintroduce fixed minimum saturation that turns on abruptly at `0.1 dB`. The colour ramp covers every linear colouring (Cream's emphasis/de-emphasis tilt and DC blocker, Grit's tone filters, guards and DC blockers) except Vintage, which is not ramped (see Vintage).
 
 ### Cream
 
@@ -380,7 +430,7 @@ whole-path model. This is the unchanged sound formerly called Hybrid (the defaul
 1.2.0). There is no `gritRevision` / Grit Model host parameter or revision switching.
 Older sessions and presets load regardless of the revision they carry; it is ignored.
 This intentionally changes older Legacy/Captured projects. Cream, EQ and existing
-Hybrid projects remain byte-identical. State and preset writers use v3; all older
+Hybrid projects remain byte-identical. The state writer uses v3 (presets are still written as v2 for 1.3.0); all older
 versions remain readable. State loading removes obsolete revision nodes before adoption.
 
 The original branch lives in `src/BqtLegacyGrit.h` (`LegacyGrit<Sample>`: six tone
@@ -419,12 +469,121 @@ at an independently remapped value (`GritHybrid::capturedKnob`). Never remap the
 contribution or the whole blend. The captured branch has independent Vintage filter
 state and nominal level alignment before summing. Static blend Autogain is measured
 at the user knob value, without remapping again. Its generated table lives in
-`BqtGritHybridParams.h`; regenerate using `tools/grit_model/calibrate_hybrid.py` on the
-current VST3 with Autogain off. No identity-table bootstrap is required anymore.
+`BqtGritHybridParams.h`; regenerate using `tools/grit_model/calibrate_program.py` (program
+material, see Autogain) with Autogain off. No identity-table bootstrap is required anymore.
 See the README and independent-path phase/identity validation report.
 The user approved this sound; do not retune it, including the slight loudness variation
 at maximum Drive. Historical Hybrid/Legacy names remain in the shared implementation
 to avoid needless churn; they name internal branches, not selectable models.
+
+### Tube (bloom)
+
+bloom is valve-style saturation, from gentle warmth to heavy drive. It is a port of the
+reference model (`tools/cream_model`, `tube/fast/engine.py`), sample-equivalent to it, implemented in
+`src/BqtTubeModel.h` (`bqt::TubeModel`: header-only, JUCE-free, one instance per side, double precision
+at the oversampled rate). Per sample: LF emphasis -> parallel stage -> input filter -> valve stage A
+(pentode mode) -> valve stage B (triode mode) -> output transformer -> transformer LF correction ->
+normalisation -> drive-dependent brightness -> colour shelves -> LF de-emphasis. The header comment has the
+detail; keep the kernel's structure when the reference changes and only re-export data.
+
+- **No gain reduction.** The stage-B output envelope (`sBenv`, time constant `envTauMs`) is kept only as the
+  **brightness envelope**: it sets how much of the 1st-order high-pass brightness is added
+  (`brightMax x min(env / brightEnvRef, 1)`). Both valve stages always run; the drive is shared between them by
+  one blend (pad law), held over the whole knob.
+- **No skip.** The knob->drive taper is one continuous curve (generated data); the heavy end (standing current
+  and bias-shift knee of both stages, push-pull parallel stage, extra drive linear in its ramp) acts from the
+  internal drive `heavyD0`, about Drive 6.3 dB; the taper is a smooth monotone bridge over Drive 5.5-7.5 dB, so
+  the internal drive crosses it without a step (`tests/drive_sweep_tests.cpp` checks the whole knob).
+
+- **Knob 0 is an exact bypass.** The effect fades in from 0 over the first `tube::fadeKnob` of the knob
+  (generated data): corners, colour and the wet blend follow a smoothstep weight, and leaving 0 starts the
+  circuit from rest at the current operating point. With Vintage on the wet path still runs at Drive 0 and
+  is exactly the Vintage shelf (see Vintage).
+- **Control rate.** `TubeModel::setKnob` runs once per control block, fixed in host time (16 host samples,
+  so 16 x the oversampling factor at the processing rate). It recomputes the controls when the knob moved
+  and moves the running circuit to the new operating point (`rebias`), as the reference does per block.
+  The control-block phase and the compensation ramp persist per side across host blocks
+  (`tubeAutoGain`, reset with the slew), so knob updates, slew steps and the output do not depend on the
+  host block size (`BqstChainTests` renders blocks of 1, 16, 17, 31, 64, 256 and a varying sequence).
+- **One voicing.** BQST compiles one voicing, the reference's `main` (`bqt::tube::voicing`); the reference's other
+  voicings are not exported.
+- **Gentle-range layer.** With weight g = 1 - h (the heavy-end smoothstep over
+  `heavyD0`..`heavyD1`, from the taper drive) it scales the LF emphasis, moves the brightness-envelope time
+  constant from `envTauMs` toward `gentleTauMs` and scales the parallel amount, all in `applyKnob` (control
+  rate; no per-sample code, no state); each step runs only when g > 0, as in the reference.
+- **Precomputed tables.** `TubeRateTables` (parallel stage grid table at host rate x 1/2/4/8)
+  is built in `prepareToPlay`; `TubeHeavyTables` (heavy-end operating points) once per process. On the
+  audio thread they only give guesses for the reference's bisections, so results stay bit-identical.
+- **Robustness.** Inputs beyond +-100 are clamped; a non-finite input or state resets the circuit to rest.
+- State resets through the shared saturation-state reset (prepare, structural changes such as type,
+  Vintage and oversampling). The model adds no latency, so latency is the same for every type.
+
+**All constants live in the generated `src/BqtTubeParams.h`** (namespace `bqt::tube`: the voicing's stage
+constants and tables, knob->drive taper, compensation table, fade constants). Never hand-edit it. The
+header is public: the exporter maps the reference's internal names to generic ones (stage A/B, input filter, output
+transformer) and refuses to write any hardware name.
+
+### Tube model workflow
+
+The reference and its exporter live in the private model checkout at `tools/cream_model/` (see Cream
+model workflow), in `tube/fast/` with per-voicing parameters in `results/tube/fast/params.json` (only `main` is exported). To update
+bloom after the reference changes:
+
+1. **Export:** `cd tools/cream_model && uv run python -m tube.fast.bqst_export`. This writes
+   `src/BqtTubeParams.h` and the port fixture `tests/data/tube_fixture.bin` (`--out <checkout>` targets
+   another checkout; an unchanged header keeps its timestamp; `--params <file>` exports from another
+   parameter file, either the params.json layout or a port JSON such as `results/tube/fast/tube_fast_port.json`,
+   and the header records that file's sha256). Commit the header and the fixture together. Only port code changes by hand if the kernel's structure changed.
+2. **Test:** build and run `ctest`. `BqstTubeTests` (`tests/tube_model_tests.cpp`) checks the C++ model
+   against the fixture (1e-9 x RMS, or 10x the reference's own 1-ulp sensitivity per case for the
+   ill-conditioned heavy end; never loosen it), exact bypass at 0, continuity from 0 and a monotonic fade up to
+   its end (Drive 1.8 dB), bounded output and decay to silence at every rate, rate independence, Drive
+   trajectories (silence below -80 dBFS; music: sample peak during and after the move at most 1 dB over the held
+   ends, sub-20 Hz at most 3 dB over the target held), the compensation rate (at most 0.12 dB per sample on a
+   Drive jump), the compensation slew, non-finite recovery, and that the guided
+   bisections and shared tables equal the plain ones. It also checks the reference's larger test vectors (every
+   manifest case of the `main` voicing at its own tolerance, the other voicings' cases skipped and counted, input
+   from the manifest's float64 `input_<rate>.npy`; knob-0 Vintage-off cases bit-exact) when `BQST_TUBE_VECTORS` (CMake cache path, default
+   `tools/cream_model/data/tube/fast_vectors`) exists, and skips them with a message otherwise. `tests/tube_tests.cpp` (in `BqstChainTests`) covers the processor
+   side: parameter layout, selection, bypass and Vintage at Drive 0, autogain, the click-free type switch,
+   the fast downward Drive sweep (18 -> 2 dB in 0.2 s: 50 ms level at most 0.1 dB and sample peak at most
+   0.5 dB over the louder held end), re-prepare, state and preset compatibility. `tests/drive_sweep_tests.cpp` (also in `BqstChainTests`)
+   sweeps every Drive a host can set (0.1 dB steps, 4x, Autogain off and on) through the whole plugin and bounds each
+   0.1 dB step and kink (second difference) of the output level (1 kHz sine, pink noise) and of H2/H3 relative to the
+   fundamental, so a step in generated data (taper, compensation) fails; `BQST_DRIVE_SWEEP_ALL=1` adds Cream and Grit
+   for information, `BQST_DRIVE_SWEEP_DUMP=<csv>` writes the points. These bounds are the release limits
+   for bloom, each with its measured value in a
+   comment beside it. The limits that need the reference
+   drum/mix clips are checked outside CTest (step 4).
+3. **Golden render:** scenarios 10–14 change with the reference; scenarios 1–9 must not (see Fast Local
+   Checks).
+4. **Evidence tools (not CTests):** `BqstRender <in.wav> <out.wav> [id=value ...] [--render]` renders a WAV
+   through the real processor, latency-aligned (`--list` shows parameters, `--state [id=value ...]` prints the
+   state a host would save; the model checkout's
+   `tube/fast/bqst_evidence.py` drives it). `BqstTubeBench [out.md]` times one instance (Drive 0, bloom,
+   Cream, Grit, model alone) at 44.1/48 kHz and every oversampling factor; `--trajectory clip.f64` and
+   `--silence` run the reference's Drive-move protocol through the whole processor (`--trajectory` exits 1 if a
+   move breaks a release limit: peak during/after <= 1 dB, sub-20 Hz <= 3 dB, short-term <= 1 dB with 0 ms above
+   1 dB, sag >= -2 dB, quiet gap <= 3 dB).
+   `uv run python -m tube.fast.bqst_evidence --bin <BqstRender> --bench <BqstTubeBench> limits` checks the
+   clip-based release limits on the real plugin: no fizz (crest change <= 0 dB, knob 0.2-1.0), distortion rising
+   (drum share never falls by more than 2 %, above 20 % at the top) and the Drive moves on the reference clips.
+5. **Fast tuning renders without a rebuild (not a CTest):** `BqstTubeRender` runs the model alone on voicing
+   data loaded at run time, so new parameters can be tried without regenerating the header:
+   ```
+   cd tools/cream_model && uv run python -m tube.fast.bqst_export --runtime /tmp/v.bin [--params file]
+   BqstTubeRender /tmp/v.bin in.wav 'out_{drive}.wav' --drive 2:18:2 [--no-comp] [--threads N]
+   ```
+   `--runtime` writes only the runtime voicing file for `main` (no header, no fixture; same derivation as the
+   header, layout in `bqst_export.py`). The tool runs at the WAV's own rate (no oversampling; whole-plugin renders
+   stay `BqstRender`), each channel through its own instance, Vintage off, the knob held (`--drive` dB or
+   `--knob` 0..1, lists and `a:b:step` ranges; jobs knob x channel run in parallel), compensation as the
+   held-knob static gain (table x fade weight, as the reference renders and the static vectors; `--no-comp`
+   for the kernel alone). `.npy` outputs are float64, others 32-bit float WAV. Only the voicing data loads at
+   run time (`TubeModel::useVoicingData`, `tests/tube_runtime.h`; file version 3, one voicing); if a global constant in the file differs
+   from the compiled header the tool refuses and a rebuild is needed. Proof that both paths agree:
+   `BqstTubeTests <fixture> <vectors> --runtime <file exported from the header's parameter file>` checks every
+   field and table and renders the fixture and every `main` vector bit-identically through both.
 
 ### Low-End Guard
 
@@ -442,15 +601,26 @@ If bass still gets too buzzy, consider drive-dependent low guarding rather than 
 
 ### Vintage
 
-Vintage is an optional top rolloff after saturation, used by both Cream and Grit. It is a
+Vintage is an optional top rolloff after saturation, used by all three types. It is a
 fitted broad high shelf whose constants come from the generated header:
 
 ```cpp
 vintage = high shelf bqt::cream::vintageHz (~13.6 kHz), Q vintageQ (~0.3), vintageDb (~-2.75 dB) when enabled
 ```
 
-It is built in `updateSaturationToneFilters` and colour-ramped like the other linear
-saturation filters. Keep it obvious enough to be a mode, but not so dark that it is only special-effect material.
+It is built in `updateSaturationToneFilters`. **Vintage is not colour-ramped**: when it is on,
+its full shelf is applied at every Drive, including Drive 0, so there is no tonal step as
+Drive leaves 0. That holds at every place it is applied: Cream's `vintage` shelf (also used by bloom, on its
+wet signal), the original Grit branch's `gritVintage` and the captured branch's `hybridCapturedVintage`. To
+make that possible, `processSide` runs the wet path at Drive 0 whenever Vintage is on (Mix 0
+still skips it, so Mix 0 stays an exact bypass). At Drive 0 the Cream model, the Grit tone
+filters and shapers and both DC blockers are exact identities and the autogain is exactly
+unity, so the wet signal is exactly the shelf. With Vintage off, the shelves are designed at
+0 dB and keep their old colour ramp only so Vintage-off output stays byte-identical; Drive 0
+with Vintage off is still an exact bypass. Toggling Vintage is a structural change and goes
+through the 4 ms structural fade. Until 1.3.3 Vintage faded in over the first 6 dB of Drive;
+removing that made sessions using Vintage below 6 dB of Drive slightly darker (deliberate).
+Keep it obvious enough to be a mode, but not so dark that it is only special-effect material.
 
 ## Autogain
 
@@ -463,8 +633,9 @@ Why not live RMS/LUFS matching inside the plugin:
 - it can behave like hidden compression/pumping
 - LUFS is better for offline calibration than real-time per-block gain correction
 
-`bqt::saturationAutoGain(drive01, type)` in `BqtDsp.h`, evaluated at `controlRateInterval`
-and smoothed per sample, applied to the wet signal before the mix.
+Cream and Grit: evaluated once per `controlRateInterval` (16 processing samples) and held over it, applied to the
+wet signal before the mix: Cream through `bqt::saturationAutoGain(drive01, type)` in `BqtDsp.h`, Grit through
+`GritHybrid::autoGain`. Only the Autogain on/off blend is smoothed per sample. Tube: see below.
 
 **Cream** is a lookup into the generated static table `bqt::cream::autoGainDb[]` (0.5 dB
 knob steps, linearly interpolated; exactly 0 dB at knob 0). It is calibrated offline for a
@@ -476,8 +647,24 @@ Regenerate it only through
 `cd tools/cream_model && uv run python -m density.bqst_export`; never hand-edit the values.
 
 **Grit** uses `GritHybrid::autoGain`, the generated static blend compensation table in
-`BqtGritHybridParams.h`, at the original user knob value. Regenerate with
-`tools/grit_model/calibrate_hybrid.py` against the current VST3 with Autogain off.
+`BqtGritHybridParams.h`, at the original user knob value (0.5 dB steps, linearly interpolated,
+0 dB at knob 0, strictly decreasing to about -14.5 dB at 18). It is fitted on program material
+(full mixes) for a median loudness change of 0 LU: per Drive, minus the median over the clips
+of integrated LUFS out minus in, rendered by `BqstRender` with Autogain off. Regenerate with
+`uv run tools/grit_model/calibrate_program.py --render <BqstRender> <clips...>`; the report
+`tools/grit_model/program_calibration.json` names clips only as "clip 1..N", and must never
+hold program file names or paths (some are private mixes). `--export-existing` rewrites the
+header from the report. The older five-source fit (`calibrate_hybrid.py`,
+`hybrid_calibration.json`) under-compensated real masters above about 6 dB of Drive and is
+kept only as history; running it would overwrite the header.
+
+**Tube** uses `TubeModel::compDbForKnob`, the generated compensation table in
+`BqtTubeParams.h` (scaled in dB by the fade weight, so exactly 0 dB at knob 0), at the user knob value.
+Unlike Cream and Grit it is not stepped every 16 samples: once per Tube control block it goes through a
+rise slew (`TubeCompSlew`, `tube::compRiseMs`; a falling target applies at once), and the gain ramps
+linearly per sample between the slewed values at the block's start and the next block's start. The slew
+keeps a fast Drive rise from overshooting while the valve stages build their heavy-drive offsets. Comes
+only from the exporter; never hand-edit it.
 
 The captured branch's `GritLabModel::autoGain` table and the original branch's
 `saturationAutoGain(..., transformer)` formula are still required for
@@ -491,7 +678,7 @@ If retuning either type, use multiple sources and keep the behavior predictable.
 
 ## GUI And UX
 
-The GUI is a fixed-size hardware-inspired 500-series faceplate with selectable scale sizes. Avoid freely resizable layout unless deliberately redesigned.
+The GUI is a hardware-inspired 500-series faceplate that resizes freely from a corner grip (75%-200%, fixed aspect ratio).
 
 Design goals:
 
@@ -500,11 +687,18 @@ Design goals:
 - minimal, analog-inspired, but not clunky
 - use digital conveniences where useful: M/S routing per module, autogain, link controls, separate realtime/render oversampling
 
-Top bar controls include presets, size, input trim, EQ mode/link, saturation mode/link, realtime/render oversampling, autogain, bypass. The `eqBypass`/`satBypass` parameters have no editor control; they stay for session compatibility and the DSP still honours them.
+Top bar controls include presets, A / B, input trim, EQ mode/link, saturation mode/link, realtime/render oversampling, autogain, bypass. The `eqBypass`/`satBypass` parameters have no editor control; they stay for session compatibility and the DSP still honours them.
 
 All faceplate text (`l/m`, `r/s`, `hf`, `freq`, `lf`, `drive`, `mix`, `output`, scale numbers) is painted in `paintRack`, not `juce::Label`s. The saturation panel has one centered `drive` label between the two drive knobs. Keep it aligned with the visual language of the EQ center labels (`hf`, `freq`, `lf`).
 
-There is one sat type button (`satTypeButton`, editor-level) and it writes both sides. Each side's `satType` ComboBox is never shown or parented; it only holds that side's `ComboBoxAttachment`, and the button's toggle state is read from side A's combo.
+There is one sat type control (`satTypeButton`, editor-level), centred under the right-hand VU meter: the
+cream and grit lamps stacked on the cap's left, the bloom lamp on its right, all three labels at the same
+gap from their lamps. The vint. switch stays where it was and is enabled for every type.
+Each click cycles Cream -> Grit -> Tube -> Cream and writes both sides as one undo step
+(`bqt::editor::satTypeClickWrites`): Cream -> Grit sets `aSatType`/`bSatType` to Grit, Grit -> Tube sets
+`satTube`, Tube -> Cream clears `satTube` and sets both SatTypes to Cream. The display is polled from the
+timer and reads the parameters (`displayedSatTypeIndex`: `satTube` first, then side A's SatType); there are
+no per-side SatType ComboBoxes any more.
 
 Global bypass dimming is deliberately implemented as one editor-level `BypassOverlay` sibling above `rackComponent`, with bounds matched to the rack. Do not move this back into `RackComponent::paintOverChildren()` or into a rack child component: the VU meters repaint independently at 60 Hz, and child-level dimming can flash as a separate meter-sized rectangle during rapid bypass toggles.
 
@@ -525,10 +719,11 @@ hoverValueDelayMs = 300 // value readouts for knobs/sliders
 
 This is intentional. Help text should feel consistent with the JUCE tooltip delay; value previews can appear faster.
 
-Cream/Grit help is dynamic on the sat type button:
+Sat type help is dynamic on the sat type control:
 
 - Cream: "Combination of op-amps, transistors and diodes for a smooth, thick saturation."
 - Grit: "Transformer-inspired saturation with firmer edge and bite."
+- Bloom: "Valve-style saturation, from gentle warmth to heavy drive."
 
 When the sat type changes while help is visible, update the visible readout immediately.
 
@@ -552,6 +747,33 @@ Behavior:
 - Continuous knobs and stepped frequency selectors should undo as one gesture, not tiny increments.
 
 Undo support is implemented with editor-side snapshots (and, for Control-drags while unlinked, mirrored parameter gestures). This is intentional: APVTS is constructed with a null `UndoManager` and there is no `juce::UndoManager` member, so the editor-side snapshot stack is the source of truth. Be careful when changing linked control behavior; test Command-Z in Ableton, not only Standalone.
+
+### A / B compare
+
+`bqt::CompareSlots` (`src/BqtCompareSlots.h`, owned by the processor, message thread) keeps the two slots: the
+selected slot is always the live parameters, the other is a stored snapshot of what a preset holds (every
+parameter except `workflowParameterIds`). A switch
+writes only the differing values, each as one complete host gesture (like an undo step), inside a
+`CompareSlots::Recall` scope, and always goes through the 4 ms structural fade. The scope bumps the begun count
+(part of `StructuralConfig`, so it starts the fade) before the first write and sets the committed count after the
+last. From the begun count on, the audio thread stops reading the parameters and fades out the sound it had (the
+held view in `refreshParameterView`); at the bottom of the fade it adopts the parameters only once committed ==
+begun, holding silence there until then (`recallHolding`), and then lands the complete recalled sound at once
+(`landRecalledSound` snaps every smoother to its target; the saturation state is reset as for a type change). So a
+slow host listener can neither ramp a value nor start a second fade. A switch between identical slots does not
+fade; undo/redo of a switch fades like the switch. Without A/B use the counters never move, so renders are
+unchanged. The slots are not saved and are not a host parameter: `setStateInformation` captures the restored
+parameters right after the restore and hands them to `CompareSlots::restored` (any thread but audio; published
+under a mutex), which bumps the restore generation; the next message-thread use seeds both slots from exactly those
+values with A selected, whatever automation has moved since. The editor clears its undo history when the restore
+generation changes (`forgetHistoryIfRestored`), since its entries describe a sound that is gone. A switch or an
+undo/redo carries the generation its values belong to (the seeded one when a switch picks its target, the
+history's for an undo entry) and writes nothing more once a restore has moved it, rechecking after each gesture
+start too, because hosts may restore from a parameter or gesture callback; `restoreFrame` likewise keeps the
+restored slots. A preset load is
+an ordinary edit of the selected slot. The editor's undo entries (`bqt::editor::EditState`, `EditHistory`) hold
+the parameters and the slot frame (selected slot + the other slot's values), so a switch and a copy are one step
+each; `tests/compare_tests.cpp` drives that history the way the editor does.
 
 ## Presets
 

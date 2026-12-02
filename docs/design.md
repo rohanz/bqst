@@ -1,6 +1,6 @@
 # BQST Design Brief
 
-BQST is a mastering-friendly tone plugin: a broad Baxandall-style EQ feeding a two-mode saturation stage. It should feel like a carefully chosen piece of analog hardware, but it should behave like good software.
+BQST is a mastering-friendly tone plugin: a broad Baxandall-style EQ feeding a saturation stage with three types. It should feel like a carefully chosen piece of analog hardware, but it should behave like good software.
 
 This document describes the product taste. For implementation details, see `AGENTS.md`.
 
@@ -20,6 +20,7 @@ The plugin should make it easy to do a few common jobs:
 - add air without harshness
 - add density without obvious clipping
 - add transformer-style edge when wanted
+- add valve-style warmth, or heavy drive when pushed
 - compare saturation changes without being fooled by loudness
 - work in L/R or M/S independently per module
 
@@ -62,7 +63,7 @@ It should not grow into a full parametric EQ unless that is a deliberate product
 
 ## Saturation Module
 
-The saturation module is the right-hand 500-series unit. It has two characters:
+The saturation module is the right-hand 500-series unit. It has three characters: Cream, Grit and bloom.
 
 ### Cream
 
@@ -93,6 +94,21 @@ share adds the measured tone and limiting of that hardware without replacing the
 character. Since 1.3.1 all sessions use this model, including older projects that used
 Legacy or Captured Grit. Cream, EQ and projects already using this blend are unchanged.
 
+### bloom
+
+bloom is valve-style saturation, from gentle warmth to heavy drive. It should be the warm choice:
+
+- soft, rounded warmth at low settings, with no fizz
+- thicker and harder-driven toward the top of the range, with distortion that keeps rising
+- transparent at 0 dB of Drive, and continuous as Drive leaves 0
+- level held close across the Drive range on mastering-level material (quieter input comes out somewhat
+  louder as Drive rises; the static compensation is not a live follower)
+
+### Vintage
+
+Vintage is a broad top rounding after saturation, shared by all three types. It applies at full strength
+whenever it is on, at every Drive including 0, so the tone does not step as Drive leaves 0.
+
 ## Autogain Philosophy
 
 Autogain is there to help judgement, not to become another effect.
@@ -105,7 +121,7 @@ saturation -> wet autogain -> mix -> output trim
 
 Autogain should not be a live RMS or LUFS follower inside the plugin. LUFS/RMS can be used offline to tune the static compensation curve, but the plugin itself should avoid signal-dependent gain chasing. Live matching can make bass-heavy material feel like it is being compressed or tone-shifted, which is not the goal.
 
-Autogain calibration should be checked with varied material, not only sine waves. The repo includes an offline sweep script for this so Cream and Grit can be retuned against bass, drums, master-like material, and simple reference tones.
+Autogain calibration should be checked with varied material, not only sine waves. Cream is calibrated across bass, drums, master-like material and simple reference tones. Grit is calibrated on full mixes (program material), because a fit on synthetic sources under-compensated real masters at high Drive. bloom's compensation is calibrated for mastering-level material. Each table is generated offline and checked by the tests; see `AGENTS.md`.
 
 The Mix knob should blend between dry and level-compensated wet. Output trim is the final manual correction after the blend.
 
@@ -113,7 +129,7 @@ The Mix knob should blend between dry and level-compensated wet. Output trim is 
 
 BQST should be friendly to bass and 808s, but not at the cost of sounding neutered.
 
-The current low-end safeguard uses a small pre/post low-shelf pair around saturation. This is a good product decision: reduce sub energy before the waveshaper, then restore the broad bass balance afterward.
+Grit's low-end safeguard uses a small pre/post low-shelf pair around saturation (Cream and bloom shape their low end inside their own models). This is a good product decision: reduce sub energy before the waveshaper, then restore the broad bass balance afterward.
 
 The intent is not to remove bass. The intent is to stop bass from producing harsh broadband buzz.
 
@@ -157,7 +173,7 @@ BQST should feel like an extension of the user's hand/mouse.
 Important behaviors:
 
 - linked controls move both sides
-- holding Control temporarily inverts link behavior
+- with link off, holding Control moves both sides together
 - double-click resets controls
 - hover value readouts appear for knobs
 - explanatory help appears with a consistent delay
@@ -172,6 +188,7 @@ The plugin should borrow the best parts of analog gear without copying the clunk
 - hardware-style controls, but with autogain
 - analog-style L/R controls, but with independent M/S per module
 - realtime/render oversampling split, which analog hardware cannot offer
+- A / B compare of two versions of the sound, a working comparison that is not saved with the session
 
 ## Presets
 
@@ -181,6 +198,7 @@ Presets should be musically named and practical. They should show the plugin's r
 - subtle master polish
 - cream glue/density
 - grit console push
+- bloom warmth
 - M/S air or width
 
 Avoid factory presets that only demonstrate extreme distortion. BQST can do strong saturation, but the first impression should be tasteful and usable.

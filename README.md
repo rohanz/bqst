@@ -1,6 +1,6 @@
 # BQST
 
-BQST is a mastering tone plugin built around a broad Baxandall-style EQ feeding a two-mode saturation stage. It is designed for subtle mix-bus and master-bus tone shaping: lift, weight, density, and controlled harmonic color without turning into a distortion box by default.
+BQST is a mastering tone plugin built around a broad Baxandall-style EQ feeding a three-mode saturation stage. It is designed for subtle mix-bus and master-bus tone shaping: lift, weight, density, and controlled harmonic color without turning into a distortion box by default.
 
 Portfolio writeup: https://rohanjk.xyz/projects/bqst
 
@@ -29,11 +29,15 @@ https://ko-fi.com/rohanjk
 - Bax-style low and high shelves with broad, low-Q curves.
 - Independent side controls in L/R or M/S mode.
 - Separate routing modes for the EQ and saturation sections.
-- Cream and Grit saturation modes. Grit blends the original transformer-inspired curve with
-  a model fitted to captures of a hardware unit.
+- Cream, Grit and bloom saturation modes. Grit blends the original transformer-inspired curve with
+  a model fitted to captures of a hardware unit; bloom is valve-style saturation, from gentle
+  warmth to heavy drive.
 - Per-side Drive, Mix, and Output controls.
-- Vintage top rounding after saturation.
-- Static drive-based autogain calibrated from offline test material.
+- Vintage top rounding after saturation, at full strength at every Drive.
+- Static drive-based autogain calibrated offline: Grit on full mixes, Cream on several kinds of
+  material, bloom on mastering-level material.
+- A / B compare: two versions of the sound to switch between and copy, with a click-free fade.
+  A working comparison, not saved with the session.
 - Realtime and render oversampling up to 8x.
 - VU-style output meters calibrated around `0 VU = -18 dBFS`.
 - Factory presets, user preset saving, and previous/next preset navigation.

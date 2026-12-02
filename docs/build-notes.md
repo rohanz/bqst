@@ -126,7 +126,7 @@ scripts/package-macos.sh
 
 The script signs the VST3/AU bundles, signs the installer package, submits it with `notarytool`, staples the notarization ticket, and verifies the final package with `spctl`.
 
-The macOS installer uses `packaging/macos/Distribution.xml` with Welcome and Read Me pages. The installer artwork is generated from the BQST project banner in the separate website-redesign repo (`assets/images/projects/bqst/banner.png` within it).
+The macOS installer uses `packaging/macos/Distribution.xml.in` (configured into the build folder) with Welcome and Read Me pages. The installer artwork is generated from the BQST project banner in the separate website repo.
 
 ## Windows Installer
 
@@ -167,29 +167,36 @@ Implemented in the current build:
 - JUCE/CMake plugin target.
 - Stereo VST3 processor.
 - Independent L/R and M/S routing for the EQ and saturation modules.
-- Input Trim from -18 dB to +18 dB.
+- Input Trim from -12 dB to +12 dB.
 - EQ Link and Saturation Link controls.
 - Per-side low/high Bax-style shelves in 0.1 dB gain steps.
 - Bax shelves use a broad low-Q curve and clamp very high shelf frequencies safely below Nyquist.
-- Per-side Cream and Grit saturation choices.
+- Three saturation types, Cream, Grit and bloom, set for both sides by one switch.
 - Cream uses a smooth asymmetric nonlinear curve with drive-scaled harmonic weighting.
-- Cream includes body focus, treble shaping, and low-end guarding around saturation.
+- Cream is a fitted model from generated data; its body, treble and low-end shaping are part of the model (the
+  low-end guard shelf pair is Grit-only).
 - Grit uses transformer-inspired low/low-mid weighting, partial low restore, and post-saturation top rounding.
 - Grit is one model: 75% original Grit + 25% captured hardware whole-path model.
   Older Grit model choices in states and presets are ignored.
+- bloom is valve-style saturation (two valve stages, a parallel stage and an output transformer, double
+  precision at the oversampled rate), from gentle warmth to heavy drive; Drive 0 is an exact bypass.
 - Saturation Drive from 0 dB to +18 dB, with reduced internal drive scaling for gentler onset.
-- Vintage adds optional top rounding after saturation.
+- Vintage adds optional top rounding after saturation, at full strength at every Drive (including 0) for all three types.
 - Per-side saturation Mix controls.
 - Shared Vintage saturation tone control on the saturation module plate.
-- Auto Gain level-matches the wet saturation path before per-side Mix blending.
+- Auto Gain level-matches the wet saturation path before per-side Mix blending, from a static table per type
+  (Grit's calibrated on full mixes; bloom's for mastering-level material).
 - Continuous gain/color controls use short smoothing ramps to reduce zipper noise during moves and automation.
-- Oversampling wraps the full active EQ and saturation chain, so Dry/wet Mix is aligned inside the same oversampled path.
+- Oversampling wraps the saturation stage (routing, saturation, Mix and output trim); the EQ runs at the session rate
+  before it, so Dry/wet Mix is aligned inside the same oversampled path.
 - Sliders support Shift fine-drag and explicit double-click reset values.
-- Drive at 0 skips saturation and saturation autogain.
+- Drive at 0 skips saturation and saturation autogain (with Vintage on, only the Vintage shelf runs).
+- A / B compare in the top bar: two slots holding what a preset holds, switched through a short fade; not
+  saved with the session or exposed as a host parameter.
 - Per-side output trim.
 - Per-side VU-style saturation output meters in the editor.
 - VU meter calibration: 0 VU = -18 dBFS with sample-time moving-coil ballistics reaching 99% in 300 ms.
-- Realtime/render oversampling up to 8x around the full active processing chain.
+- Realtime/render oversampling up to 8x around the saturation stage.
 - Oversampling latency reporting with global-bypass delay matching.
 - Global bypass uses a short dry/wet crossfade to avoid clicky hard switching.
 - Top-bar controls for input, mode, link, oversampling, auto gain and bypass; the editor resizes freely from a corner grip.
@@ -219,7 +226,42 @@ Full render SHA-256 after:
 The chain tests also load state versions 0–3 with each old revision value, no value,
 out-of-range values and NaN; rendered output must match fresh current Grit byte for
 byte, with Vintage off/on. Old preset revision values are covered separately.
-State and preset writers now emit v3; old revisions are discarded/ignored.
+Session state is written as v3; presets are still written as v2 (so 1.3.0 can read them); old revisions are discarded/ignored.
+
+## Generated data and how it is tested
+
+The model constants are generated, never hand-edited; the steps and every test are described in `AGENTS.md`.
+
+- **bloom** (`src/BqtTubeParams.h`, fixture `tests/data/tube_fixture.bin`): written by the offline exporter in
+  the private model checkout at `tools/cream_model/` (gitignored; the plugin builds and tests without it),
+  `cd tools/cream_model && uv run python -m tube.fast.bqst_export`. `BqstTubeTests` checks the C++ model
+  against the fixture, plus the larger reference test vectors when `BQST_TUBE_VECTORS` points at them, and
+  the release limits (bypass, fade, Drive moves, compensation rate). `BqstTubeRender` renders the model from
+  a runtime voicing file (`bqst_export --runtime`) without a rebuild; `BqstTubeTests ... --runtime <file>`
+  proves that path bit-identical to the compiled data.
+- **Grit autogain** (`src/BqtGritHybridParams.h`): `uv run tools/grit_model/calibrate_program.py --render
+  <BqstRender> <clips...>` fits the table from full-mix clips (minus the median integrated-LUFS change per
+  Drive, Autogain off) and writes an anonymised report, `tools/grit_model/program_calibration.json`
+  (clips named "clip 1..N" only); `--export-existing` regenerates the header from the report.
+- **Cream** (`src/BqtCreamParams.h`): `cd tools/cream_model && uv run python -m density.bqst_export`.
+
+After any regeneration run `scripts/check.sh` and the golden render (`BqstGoldenRender`, see `AGENTS.md`).
+
+## 1.4.0 render changes
+
+Golden render, nine Cream/Grit/EQ scenarios plus five bloom scenarios (10–14), 382,976 bytes each:
+
+| Change | Scenarios moved |
+|---|---|
+| Vintage at full strength at every Drive | 2 and 8 (start-up ramp only) |
+| bloom added | 10–14 are new |
+| Grit autogain refit on program material | 4, 8 and 9 (Grit with Autogain on) |
+
+First nine scenarios, SHA-256 after all three changes:
+`e104fb6719335c54460dff0c6102b3c91d49fa755396ea96f62dcb9644a5bef4`; full file
+`558a31b5b315912149276d44bd8cea912301f7fad04d293aa6b49b37c4a2501d` (native arm64, Apple clang; bloom data as
+released, with its taper bridged over Drive 5.5–7.5 dB).
+Scenarios 1, 3, 5, 6 and 7 are byte-identical to 1.3.3.
 
 ## Frame log
 

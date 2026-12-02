@@ -109,6 +109,7 @@ td code { white-space: nowrap; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm; margin: 3mm 0 4mm; break-inside: avoid; }
 .pair > div { background: var(--field); border: .3mm solid #ead6cc; border-radius: 2mm; padding: 3.3mm 4mm 3.5mm; }
 .pair > div.dark { background: var(--ink); color: var(--field); border-color: var(--ink); }
+.pair > div.wide { grid-column: 1 / -1; background: var(--plate); border-color: var(--plate-dark); }
 .pair h3 { margin: 0 0 2mm; font-size: 14pt; line-height: 1; text-transform: lowercase; }
 .pair p { font-size: 9.6pt; }
 .pair p:last-child { margin-bottom: 0; }
@@ -126,7 +127,7 @@ td code { white-space: nowrap; }
 <section class="cover">
   <div class="word">bqst</div>
   <div class="sub">baxandall eq and saturation · user manual</div>
-  <p class="what">A mastering tone plugin: a broad, gentle EQ feeding a two-flavour saturation stage. Made for lift, weight and glue on the mix bus and master, not for turning things into a distortion box.</p>
+  <p class="what">A mastering tone plugin: a broad, gentle EQ feeding a three-flavour saturation stage. Made for lift, weight and glue on the mix bus and master, not for turning things into a distortion box.</p>
   <img src="img/interface.png" alt="The BQST window">
   <div class="foot"><span>version 1.3.3</span><span>ebr audio tech</span></div>
 </section>
@@ -141,7 +142,7 @@ td code { white-space: nowrap; }
     <li><a href="#bar"><span>4</span>the top bar<em>input, routing, links, oversampling, autogain</em></a></li>
     <li><a href="#presets"><span>5</span>presets<em>factory sounds and your own</em></a></li>
     <li><a href="#eq"><span>6</span>the eq module<em>high and low shelves</em></a></li>
-    <li><a href="#sat"><span>7</span>the saturation module<em>cream, grit, vintage, drive, mix, output</em></a></li>
+    <li><a href="#sat"><span>7</span>the saturation module<em>cream, grit, bloom, vintage, drive, mix, output</em></a></li>
     <li><a href="#vu"><span>8</span>the vu meters<em>reading the needles</em></a></li>
     <li><a href="#os"><span>9</span>oversampling<em>realtime and render</em></a></li>
     <li><a href="#size"><span>10</span>resizing and handy gestures<em>the grip, mouse and keyboard</em></a></li>
@@ -149,13 +150,13 @@ td code { white-space: nowrap; }
   </ol>
 
   <h2 id="what" style="margin-top:10mm">1 · what bqst is</h2>
-  <p class="lead">BQST is a stereo mastering EQ and saturator laid out like two modules in a 500-series rack. On the left, a broad Baxandall-style low and high shelf EQ. On the right, a saturation stage with two characters, <strong>Cream</strong> and <strong>Grit</strong>, and a pair of VU meters.</p>
+  <p class="lead">BQST is a stereo mastering EQ and saturator laid out like two modules in a 500-series rack. On the left, a broad Baxandall-style low and high shelf EQ. On the right, a saturation stage with three characters, <strong>Cream</strong>, <strong>Grit</strong> and <strong>bloom</strong>, and a pair of VU meters.</p>
   <p>Both modules have two columns of controls. They can work on the left and right channels, or on the mid (what the two speakers share) and the side (what differs between them). The EQ and the saturation each choose this for themselves.</p>
   <p>Sound passes through the plugin in this order:</p>
   <div class="flow">
     <div>input<small>level in</small></div><i>→</i>
     <div class="big">eq<small>hf and lf shelves</small></div><i>→</i>
-    <div class="big">saturation<small>cream or grit, drive</small></div><i>→</i>
+    <div class="big">saturation<small>cream, grit or bloom, drive</small></div><i>→</i>
     <div>mix<small>wet against dry</small></div><i>→</i>
     <div>output<small>level out</small></div>
   </div>
@@ -198,7 +199,7 @@ td code { white-space: nowrap; }
     <b style="left:25.9%;top:76.0%">11</b>
     <b style="left:74.0%;top:21.5%">12</b>
     <b style="left:54.4%;top:48.7%">13</b>
-    <b style="left:92.6%;top:48.7%">14</b>
+    <b style="left:98.4%;top:48.7%">14</b>
     <b style="left:74.0%;top:64.0%">15</b>
     <b style="left:74.85%;top:92.8%">16</b>
     <b style="left:102.4%;top:98.8%">17</b>
@@ -217,7 +218,7 @@ td code { white-space: nowrap; }
     <li><b>11</b><span><strong>LF</strong>: low shelf boost or cut</span></li>
     <li><b>12</b><span><strong>VU meters</strong>, one per side <em>(ch. 8)</em></span></li>
     <li><b>13</b><span><strong>Vintage</strong> top-end rounding <em>(ch. 7)</em></span></li>
-    <li><b>14</b><span><strong>Cream / Grit</strong> saturation type</span></li>
+    <li><b>14</b><span><strong>Cream / Grit / bloom</strong> saturation type</span></li>
     <li><b>15</b><span><strong>Drive</strong>, one per side</span></li>
     <li><b>16</b><span><strong>Mix</strong> and <strong>Output</strong>, one pair per side</span></li>
     <li><b>17</b><span><strong>Resize grip</strong>: drag to resize <em>(ch. 10)</em></span></li>
@@ -240,13 +241,18 @@ td code { white-space: nowrap; }
   <h2>link</h2>
   <p>Each module has a <span class="k on">link</span> button, and both are on in a new instance. While a module is linked, its r/s column simply follows the l/m column: both columns show and change the same settings. For the EQ that covers both gains and both frequencies; for the saturation it covers Drive, Mix and Output.</p>
   <p>Turn link off when you want the two sides to differ, for instance a little more air on the side channel only. When you switch it off, the r/s column starts from the l/m settings, so nothing jumps. With link off you can still hold <kbd>Control</kbd> while dragging a knob to move both sides together.</p>
-  <div class="field"><b>good to know</b><p>While a module is linked, any automation you recorded on its r/s controls is ignored. The Cream/Grit switch always sets both sides, linked or not.</p></div>
+  <div class="field"><b>good to know</b><p>While a module is linked, any automation you recorded on its r/s controls is ignored. The saturation type switch always sets both sides, linked or not.</p></div>
 
   <h2>oversampling</h2>
   <p>Two menus set how much oversampling the saturation uses: <span class="k">realtime</span> while you play and mix, <span class="k">render</span> when you bounce or export. Each offers off, 2x, 4x or 8x. See <a href="#os">chapter 9</a>.</p>
 
   <h2>autogain</h2>
-  <p>With <span class="k on">autogain</span> on (the default), BQST turns the saturated signal down as you turn Drive up, so you can judge the change in character rather than just hearing it get louder. It is a fixed correction for each Drive setting, measured beforehand on several kinds of music. It does not listen to your track, so the match is close but varies with the source. Turn it off if you want Drive to push level as well.</p>
+  <p>With <span class="k on">autogain</span> on (the default), BQST corrects the level of the saturated signal as you turn Drive up, so you can judge the change in character rather than just hearing the level change (Grit gets louder as it is driven and is turned down; Cream and bloom get quieter as they compress and are turned up). It is a fixed correction for each Drive setting, measured beforehand: Grit's on full mixes, Cream's on several kinds of material, and bloom's on mastering-level material (quieter input comes out somewhat louder as Drive rises). It does not listen to your track, so the match is close but varies with the source. Turn it off if you want Drive to change the level as well.</p>
+
+  <h2>a / b</h2>
+  <p>Next to <span class="k">save</span>, <span class="k on">a</span> <span class="k">b</span> keeps two versions of the sound to compare. Click <span class="k">a</span> or <span class="k">b</span> to switch; each keeps its own edits. <span class="k">a &gt; b</span> (or <span class="k">b &gt; a</span> while on b) copies the version you hear to the other one. Each switch is a very short fade out and back in, so it never clicks.</p>
+  <p>The two versions hold what a preset holds, so oversampling, Bypass and the window size stay as they are. A preset you load goes into the version you are on. Switching and copying are steps for <kbd>⌘ Z</kbd> like any other change.</p>
+  <div class="field"><b>good to know</b><p>A / B is a working comparison and is not saved: when you reopen a project, both versions are the sound it was saved with, and a is selected. The session saves the version you were hearing.</p></div>
 
   <h2>bypass</h2>
   <p><span class="k">bypass</span> switches the whole plugin out with a short fade, so it never clicks, and dims the faceplate so you can see at a glance that it is off. The meters fall to rest while it is on. It is the fairest way to compare before and after, especially with Autogain on.</p>
@@ -279,6 +285,8 @@ td code { white-space: nowrap; }
     <tr><td>Cream Glue</td><td>Saturation</td><td>More Cream drive, partly mixed, with Vintage on.</td></tr>
     <tr><td>Cream Sheen</td><td>Saturation</td><td>Light Cream with a small high and low lift.</td></tr>
     <tr><td>Grit Console Push</td><td>Saturation</td><td>Grit at a moderate drive, mixed in a little over half.</td></tr>
+    <tr><td>Bloom Warmth</td><td>Saturation</td><td>Gentle bloom with a touch of low end, mostly wet.</td></tr>
+    <tr><td>Bloom Bus Drive</td><td>Saturation</td><td>Harder bloom for a bus, about half mixed, with Vintage on.</td></tr>
   </table>
 
   <h2>your own presets</h2>
@@ -302,7 +310,7 @@ td code { white-space: nowrap; }
       <p><code>1.6k 1.8k 2.1k 2.5k 3.4k 4.8k 7.1k 18k</code></p>
       <p>The lower one picks where the low shelf starts (in Hz):</p>
       <p><code>74 84 98 116 131 166 230 361</code></p>
-      <p>A new instance starts at 4.8k and 116 Hz. A low high-shelf frequency brightens the whole upper mid; 18k only adds air at the very top. Likewise, 74 Hz adds weight to the sub and kick, while 361 Hz warms up the whole lower half.</p>
+      <p>A new instance starts at 3.4k and 116 Hz. A low high-shelf frequency brightens the whole upper mid; 18k only adds air at the very top. Likewise, 74 Hz adds weight to the sub and kick, while 361 Hz warms up the whole lower half.</p>
       <h3>LF, the big bottom knob</h3>
       <p>Boosts or cuts everything below the chosen low frequency, from −6 to +6 dB.</p>
     </div>
@@ -315,9 +323,9 @@ td code { white-space: nowrap; }
   <div class="plate"><h1>the saturation module</h1><span class="no">chapter 7</span></div>
   <p class="lead">Saturation is what analogue gear does when you lean on it: it rounds off peaks and adds harmonics, new overtones above the notes that are already there. A little makes things sound denser and more finished.</p>
 
-  <h2>cream or grit</h2>
-  <figure><img src="img/switches.png" alt="The Vintage switch and the Cream/Grit switch"><figcaption>The Vintage switch (off) and the Cream/Grit switch (set to Cream). The lit lamp shows the current choice.</figcaption></figure>
-  <p>Click the <strong>cream / grit</strong> switch to change the saturation type. It always sets both sides at once.</p>
+  <h2>cream, grit or bloom</h2>
+  <figure><img src="img/switches.png" style="width:70%" alt="The Vintage switch and the saturation type switch"><figcaption>The Vintage switch (off) and the saturation type switch (set to bloom). The lit lamp shows the current choice.</figcaption></figure>
+  <p>Click the saturation type switch to step through <strong>cream</strong>, <strong>grit</strong> and <strong>bloom</strong>. It always sets both sides at once.</p>
   <div class="pair">
     <div>
       <h3>cream</h3>
@@ -329,11 +337,15 @@ td code { white-space: nowrap; }
       <p>A firmer, transformer-style saturation with more bite and a harder edge.</p>
       <p>Where Cream thickens, Grit pushes forward: it brings out the attack of drums, guitars and vocals and gives a mix a more solid, driven edge as Drive goes up.</p>
     </div>
+    <div class="wide">
+      <h3>bloom</h3>
+      <p>Valve-style saturation, from gentle warmth to heavy drive. Low settings add a soft, rounded warmth; higher up it thickens and drives harder. Like the others it is transparent at 0 dB of Drive. Its loudness matching is calibrated for mastering-level material. Quieter input comes out somewhat louder as Drive rises, so trim Output to taste.</p>
+    </div>
   </div>
-  <p>As a rough guide, Cream suits weight and glue, and Grit suits edge and presence.</p>
+  <p>As a rough guide, Cream suits weight and glue, Grit suits edge and presence, and bloom suits warmth.</p>
 
   <h2>vintage</h2>
-  <p>The <strong>vint.</strong> switch softens the top end of the saturated sound with a broad, gentle shelf, a little like older gear. It only touches the saturated signal, so it does nothing while Drive or Mix is at 0, and it fades in over the first 6 dB of Drive.</p>
+  <p>The <strong>vint.</strong> switch softens the top end of the saturated sound with a broad, gentle shelf, a little like older gear. It works on the saturation side's wet signal at full strength whenever it is on, even with Drive at 0, so the tone does not shift as you start to turn Drive up. It does nothing while Mix is at 0.</p>
 
   <div class="side satside" style="break-before: page">
     <figure><img src="img/sat.png" alt="The saturation module"></figure>
@@ -412,7 +424,7 @@ td code { white-space: nowrap; }
     <li><strong>Start small.</strong> On a master, try half a decibel to a decibel of HF or LF and two to six decibels of Drive. Bypass often; if you cannot hear it on and off, that may be exactly right.</li>
     <li><strong>Compare at the same loudness.</strong> Louder almost always sounds better at first. Keep Autogain on and trim Output so that bypassing does not change the level, then decide.</li>
     <li><strong>Use Mix for more character.</strong> If a setting sounds good but too much, pull Mix back before you pull Drive back. A heavily driven signal tucked in at 30 to 60% keeps the punch of the dry sound.</li>
-    <li><strong>Pick the flavour first.</strong> Cream for weight and glue on full mixes, bass and keys; Grit for edge on drums, guitars and vocals that need to cut.</li>
+    <li><strong>Pick the flavour first.</strong> Cream for weight and glue on full mixes, bass and keys; Grit for edge on drums, guitars and vocals that need to cut; bloom for warmth.</li>
     <li><strong>Open the sides.</strong> Set the EQ to m/s, turn link off, and add a little HF to the r/s (side) column only. The mix gets wider and airier while the centre stays put.</li>
     <li><strong>Saturate the centre.</strong> Set the saturation to m/s with link off and drive the l/m (mid) column harder than the side, to thicken kick, bass and vocal without smearing the stereo image.</li>
     <li><strong>Vintage to tame the top.</strong> If driving brings out fizz or harshness, switch on Vintage before you reach for another EQ.</li>

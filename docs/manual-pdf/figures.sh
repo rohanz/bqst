@@ -7,6 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 snap="$1"
 raw=$(mktemp -d)
 "$snap" 865 "$raw/full.png" 3
+"$snap" 865 "$raw/full_bloom.png" 3 set=satTube:1
 "$snap" 865 "$raw/full6.png" 6
 "$snap" 865 "$raw/about.png" 3 about
 "$snap" menu "$raw/menu.png" 3
