@@ -11,9 +11,9 @@ constexpr auto parameterSmoothingSeconds = 0.02;
 using bqt::baxShelfQ;
 // Grit's pre-drive gain (dB of gain per dB of Drive). Cream maps Drive through its own taper.
 constexpr auto saturationDriveScale = 0.40f;
-// Grit's linear coloration (and the shared Vintage shelf) fades in over the first third of the
-// drive range, reaching full strength at 6 dB of the 18 dB range. bqt::CreamModel uses the same
-// ramp internally for its net tilt and DC blocker.
+// Grit's linear coloration fades in over the first third of the drive range, reaching full
+// strength at 6 dB of the 18 dB range. bqt::CreamModel uses the same ramp internally for its net
+// tilt and DC blocker. Vintage, when on, is not ramped: its full shelf applies at every Drive.
 constexpr auto colorationRampScale = 3.0f;
 // Control-rate subdivision for the expensive per-sample recomputations (shelf coefficient
 // redesign and the autogain pow). Smoothers still advance every sample, so ramp timing is
@@ -425,7 +425,12 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
     const auto mixActive = saturationMix[smoothIndex].getCurrentValue() > 0.0f
                         || saturationMix[smoothIndex].getTargetValue() > 0.0f;
 
-    if (driveActive && mixActive)
+    // Vintage applies its full shelf at every Drive, so with Vintage on the wet path also runs at
+    // Drive 0. There the model, tone filters, shapers and DC blockers are exact identities and the
+    // autogain is exactly unity, so the wet signal is exactly the shelf.
+    const auto vintageOn = activeConfig.vintage;
+
+    if ((driveActive || vintageOn) && mixActive)
     {
         // Sized to preparedBlockSize * 8 in prepareToPlay, and processBlock chunks to
         // preparedBlockSize, so 8x oversampling is an exact ceiling. No audio-thread realloc.
@@ -438,12 +443,14 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
         auto& sideFilters = filters[smoothIndex];
         const auto isDensity = satType == bqt::SaturationType::density;
 
-        // Grit's coloration filters (and the shared Vintage shelf) are blended toward their input
-        // by a drive-derived amount so the stage converges to unity as drive -> 0: the branch is
-        // gated on drive being non-zero, and applying them at full strength would snap a tilt into
-        // place the instant Drive leaves 0.0. The filters still process every sample, so their
-        // state stays warm and the blend can rise without a transient. Cream ramps its own tone
-        // shaping and DC blocker inside bqt::CreamModel.
+        // Grit's coloration filters are blended toward their input by a drive-derived amount so
+        // the stage converges to unity as drive -> 0: the branch is gated on drive being non-zero,
+        // and applying them at full strength would snap a tilt into place the instant Drive leaves
+        // 0.0. The filters still process every sample, so their state stays warm and the blend can
+        // rise without a transient. Cream ramps its own tone shaping and DC blocker inside
+        // bqt::CreamModel. The Vintage shelves are the exception: when Vintage is on they apply at
+        // full strength (the path runs at Drive 0 too, so there is no step). When it is off they
+        // are 0 dB shelves and keep the ramp only so Vintage-off output stays byte-identical.
         auto autoGain = 1.0f;
         auto capturedAlignment = 1.0f;
         auto capturedColor = 0.0f;
@@ -476,16 +483,13 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
             }
 
             const auto color = juce::jmin(1.0f, drive * colorationRampScale);
-            const auto colored = [color](Filter& filter, float input)
-            {
-                return input + (filter.processSample(input) - input) * color;
-            };
+            const auto vintageAmount = vintageOn ? 1.0f : color;
 
             auto value = samples[sample];
             if (isDensity)
             {
                 value = static_cast<float>(creamModels[smoothIndex].process(value));
-                value = colored(sideFilters.vintage, value);
+                value += (sideFilters.vintage.processSample(value) - value) * vintageAmount;
             }
             else
             {
@@ -493,17 +497,19 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
                 using GritValue = LegacyGrit::Value;
                 const auto input = static_cast<GritValue>(value);
                 const auto gritDrive = static_cast<GritValue>(drive);
-                const auto gritColor = std::min(GritValue(1), gritDrive * GritValue(colorationRampScale));
+                const auto gritVintageAmount = vintageOn ? GritValue(1)
+                    : std::min(GritValue(1), gritDrive * GritValue(colorationRampScale));
+                const auto capturedVintageAmount = vintageOn ? GritValue(1) : static_cast<GritValue>(capturedColor);
                 auto capturedValue = static_cast<GritValue>(gritLabModels[smoothIndex].process(input));
                 capturedValue += (sideFilters.hybridCapturedVintage.processSample(capturedValue)
-                                  - capturedValue) * static_cast<GritValue>(capturedColor);
+                                  - capturedValue) * capturedVintageAmount;
                 sideFilters.legacy.setDrive(gritDrive);
                 auto gritValue = sideFilters.legacy.process(
                     input, gritDrive, static_cast<GritValue>(driveGainValue),
                     [&](GritValue sampleValue)
                     {
                         return sampleValue
-                             + (sideFilters.gritVintage.processSample(sampleValue) - sampleValue) * gritColor;
+                             + (sideFilters.gritVintage.processSample(sampleValue) - sampleValue) * gritVintageAmount;
                     });
                 gritValue = bqt::GritHybrid::blend(gritValue, capturedValue,
                                                  static_cast<GritValue>(capturedAlignment));

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Vintage now applies its full top rounding whenever it is on, at any Drive including 0,
+  instead of fading in over the first 6 dB of Drive, so the tone no longer shifts as Drive
+  leaves 0. Sessions using Vintage below 6 dB of Drive sound slightly darker. Everything
+  else, including Vintage at 6 dB of Drive and above, is unchanged.
 - Developers: the VST3 and AU straight out of the build tree now carry a valid bundle signature
   (the VST3 was signed before its moduleinfo.json was written; a relinked AU kept only its
   linker signature); scripts/check.sh verifies both.

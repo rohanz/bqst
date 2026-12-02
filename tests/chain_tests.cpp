@@ -704,6 +704,217 @@ void runLinkTests()
         std::printf("eq link %s: worst step %.4f\n", from ? "on->off" : "off->on", step);
     }
 }
+
+// ============================================================================================
+// Vintage at Drive 0. Vintage applies its full shelf whenever it is on, at any Drive including
+// 0, so there is no tonal step as Drive leaves 0. With Vintage off, Drive 0 stays an exact bypass.
+// ============================================================================================
+
+// Parameters are set before prepareToPlay, so the run starts in the requested structural state
+// without a structural fade.
+std::unique_ptr<BqtAudioProcessor> makeProcessorWith(std::initializer_list<std::pair<const char*, float>> params)
+{
+    auto processor = std::make_unique<BqtAudioProcessor>();
+    for (const auto& [id, value] : params)
+        setParam(*processor, id, value);
+    processor->setPlayConfigDetails(2, 2, sampleRate, blockSize);
+    processor->prepareToPlay(sampleRate, blockSize);
+    return processor;
+}
+
+// A low tone with real top-end content (so the Vintage shelf has something to act on).
+std::vector<float> vintageTestSignal(int numSamples, double lowLevel = 0.3, double highLevel = 0.2,
+                                     double highHz = 9000.0)
+{
+    std::vector<float> in(static_cast<size_t>(numSamples));
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const auto t = static_cast<double>(i) / sampleRate;
+        in[static_cast<size_t>(i)] = static_cast<float>(lowLevel * std::sin(2.0 * juce::MathConstants<double>::pi * 220.0 * t)
+                                                      + highLevel * std::sin(2.0 * juce::MathConstants<double>::pi * highHz * t));
+    }
+    return in;
+}
+
+// Runs `in` through both channels, calling `beforeBlock(blockIndex)` before each host block.
+std::vector<float> renderSignal(BqtAudioProcessor& processor, const std::vector<float>& in,
+                                const std::function<void(int)>& beforeBlock = {})
+{
+    std::vector<float> out;
+    out.reserve(in.size());
+    juce::AudioBuffer<float> buffer(2, blockSize);
+    juce::MidiBuffer midi;
+    const auto total = static_cast<int>(in.size());
+    for (int done = 0, block = 0; done < total; done += blockSize, ++block)
+    {
+        if (beforeBlock)
+            beforeBlock(block);
+        const auto count = juce::jmin(blockSize, total - done);
+        buffer.setSize(2, count, false, false, true);
+        for (int i = 0; i < count; ++i)
+        {
+            buffer.setSample(0, i, in[static_cast<size_t>(done + i)]);
+            buffer.setSample(1, i, in[static_cast<size_t>(done + i)]);
+        }
+        processor.processBlock(buffer, midi);
+        for (int i = 0; i < count; ++i)
+            out.push_back(buffer.getSample(0, i));
+    }
+    return out;
+}
+
+float worstStep(const std::vector<float>& out)
+{
+    auto worst = 0.0f;
+    for (size_t i = 1; i < out.size(); ++i)
+        worst = std::fmax(worst, std::abs(out[i] - out[i - 1]));
+    return worst;
+}
+
+float worstDifference(const std::vector<float>& a, const std::vector<float>& b, size_t from = 0)
+{
+    auto worst = 0.0f;
+    for (auto i = from; i < std::min(a.size(), b.size()); ++i)
+        worst = std::fmax(worst, std::abs(a[i] - b[i]));
+    return worst;
+}
+
+void runVintageAtZeroDriveTests()
+{
+    const auto in = vintageTestSignal(static_cast<int>(sampleRate * 0.3));
+    // For the click checks: a quieter top so the tone itself moves at most ~0.038 per sample and a
+    // click of ~0.01 stands out.
+    const auto clickIn = vintageTestSignal(static_cast<int>(sampleRate * 0.3), 0.4, 0.04, 5000.0);
+    const auto clickSignalStep = worstStep(clickIn);
+
+    for (const float type : { 0.0f, 1.0f })
+    {
+        const auto* name = type == 0.0f ? "Cream" : "Grit";
+
+        // Drive 0 with Vintage off is a bit-exact bypass (Oversampling Off, EQ bypassed).
+        {
+            auto processor = makeProcessorWith({ { "osRealtime", 0.0f }, { "eqBypass", 1.0f },
+                                                 { "aSatType", type }, { "bSatType", type },
+                                                 { "aDrive", 0.0f }, { "bDrive", 0.0f }, { "vintage", 0.0f } });
+            const auto out = renderSignal(*processor, in);
+            check(out == in, "Drive 0 with Vintage off is a bit-exact bypass");
+            if (out != in)
+                std::printf("  (%s: worst difference %.3g)\n", name, worstDifference(out, in));
+        }
+
+        // Drive 0 with Vintage on is exactly the Vintage shelf on the wet signal: unity autogain,
+        // no other colour, same coefficients and precision as the processor.
+        {
+            auto processor = makeProcessorWith({ { "osRealtime", 0.0f }, { "eqBypass", 1.0f },
+                                                 { "aSatType", type }, { "bSatType", type },
+                                                 { "aDrive", 0.0f }, { "bDrive", 0.0f }, { "vintage", 1.0f } });
+            const auto out = renderSignal(*processor, in);
+
+            std::vector<float> expected(in.size());
+            if (type == 0.0f)
+            {
+                juce::dsp::IIR::Filter<float> shelf;
+                *shelf.coefficients = juce::dsp::IIR::ArrayCoefficients<float>::makeHighShelf(
+                    sampleRate, static_cast<float>(bqt::cream::vintageHz), static_cast<float>(bqt::cream::vintageQ),
+                    juce::Decibels::decibelsToGain(static_cast<float>(bqt::cream::vintageDb)));
+                for (size_t i = 0; i < in.size(); ++i)
+                    expected[i] = shelf.processSample(in[i]);
+            }
+            else
+            {
+                juce::dsp::IIR::Filter<double> shelf;
+                *shelf.coefficients = juce::dsp::IIR::ArrayCoefficients<double>::makeHighShelf(
+                    sampleRate, bqt::cream::vintageHz, bqt::cream::vintageQ,
+                    juce::Decibels::decibelsToGain(bqt::cream::vintageDb));
+                for (size_t i = 0; i < in.size(); ++i)
+                    expected[i] = static_cast<float>(shelf.processSample(static_cast<double>(in[i])));
+            }
+
+            const auto error = worstDifference(out, expected);
+            check(error < 1.0e-6f, "Vintage on at Drive 0 equals the Vintage shelf on the wet signal");
+            // And the shelf really is engaged: the 9 kHz content is pulled down by about a dB.
+            const auto effect = worstDifference(out, in, in.size() / 2);
+            check(effect > 0.01f, "Vintage on at Drive 0 audibly shapes the top end");
+            std::printf("vintage at drive 0 (%s): error vs shelf %.3g, effect %.4f\n", name, error, effect);
+        }
+
+        // Drive 0 -> 0.1 dB with Vintage on is continuous: the shelf is already at full strength.
+        {
+            const auto settled = [&](float drive)
+            {
+                auto processor = makeProcessorWith({ { "osRealtime", 0.0f }, { "eqBypass", 1.0f },
+                                                     { "aSatType", type }, { "bSatType", type },
+                                                     { "aDrive", drive }, { "bDrive", drive }, { "vintage", 1.0f } });
+                return renderSignal(*processor, in);
+            };
+            const auto atZero = settled(0.0f);
+            const auto nudged = settled(0.1f);
+            const auto jump = worstDifference(atZero, nudged, in.size() / 2);
+            check(jump < 0.002f, "Vintage on: Drive 0 -> 0.1 dB is continuous");
+            std::printf("vintage on, drive 0 vs 0.1 dB (%s): peak difference %.5f\n", name, jump);
+        }
+
+        // Click-free switching while audio runs (default oversampling): Vintage toggled at Drive 0,
+        // and Drive moved 0 <-> 0.5 dB with Vintage on. A click shows as a sample step more than
+        // 25% above the steepest step of the tone itself.
+        for (const bool on : { false, true })
+        {
+            auto processor = makeProcessorWith({ { "aSatType", type }, { "bSatType", type },
+                                                 { "aDrive", 0.0f }, { "bDrive", 0.0f }, { "vintage", on ? 1.0f : 0.0f } });
+            const auto out = renderSignal(*processor, clickIn, [&](int block)
+            {
+                if (block == 20)
+                    setParam(*processor, "vintage", on ? 0.0f : 1.0f);
+            });
+            const auto step = worstStep(out);
+            check(step < clickSignalStep * 1.25f, "Vintage toggled at Drive 0 is click-free");
+            std::printf("vintage %s at drive 0 (%s): worst step %.4f (signal %.4f)\n",
+                        on ? "on->off" : "off->on", name, step, clickSignalStep);
+        }
+        for (const bool up : { true, false })
+        {
+            auto processor = makeProcessorWith({ { "aSatType", type }, { "bSatType", type },
+                                                 { "aDrive", up ? 0.0f : 0.5f }, { "bDrive", up ? 0.0f : 0.5f },
+                                                 { "vintage", 1.0f } });
+            const auto out = renderSignal(*processor, clickIn, [&](int block)
+            {
+                if (block == 20)
+                {
+                    setParam(*processor, "aDrive", up ? 0.5f : 0.0f);
+                    setParam(*processor, "bDrive", up ? 0.5f : 0.0f);
+                }
+            });
+            // Compare the block around the move against an uninterrupted run at the start value:
+            // the output may only drift by the (tiny) saturation added at 0.5 dB.
+            auto steady = makeProcessorWith({ { "aSatType", type }, { "bSatType", type },
+                                              { "aDrive", up ? 0.0f : 0.5f }, { "bDrive", up ? 0.0f : 0.5f },
+                                              { "vintage", 1.0f } });
+            const auto reference = renderSignal(*steady, clickIn);
+            const auto drift = worstDifference(out, reference, static_cast<size_t>(blockSize) * 10);
+            const auto step = worstStep(out);
+            check(step < clickSignalStep * 1.25f && drift < 0.01f, "Vintage on: moving Drive 0 <-> 0.5 dB is click-free");
+            std::printf("vintage on, drive %s (%s): worst step %.4f (signal %.4f), drift %.5f\n",
+                        up ? "0 -> 0.5 dB" : "0.5 dB -> 0", name, step, clickSignalStep, drift);
+        }
+
+        // Mix 0 is still an exact bypass with Vintage on, at Drive 0 and with real drive (after the
+        // mix smoother, which starts at 100% on prepare, has reached 0).
+        for (const float drive : { 0.0f, 6.0f })
+        {
+            auto processor = makeProcessorWith({ { "osRealtime", 0.0f }, { "eqBypass", 1.0f },
+                                                 { "aSatType", type }, { "bSatType", type },
+                                                 { "aDrive", drive }, { "bDrive", drive },
+                                                 { "aMix", 0.0f }, { "bMix", 0.0f }, { "vintage", 1.0f } });
+            const auto out = renderSignal(*processor, in);
+            const auto from = static_cast<size_t>(sampleRate * 0.05);
+            const auto exact = std::equal(out.begin() + static_cast<std::ptrdiff_t>(from), out.end(),
+                                          in.begin() + static_cast<std::ptrdiff_t>(from));
+            check(exact, "Mix 0 with Vintage on is a bit-exact bypass");
+            if (! exact)
+                std::printf("  (%s, drive %.0f: worst difference %.3g)\n", name, drive, worstDifference(out, in, from));
+        }
+    }
+}
 } // namespace
 
 int main()
@@ -1061,6 +1272,8 @@ int main()
                 std::printf("  (%s: worst sample step %.4f)\n", item.id, worstStep);
         }
     }
+
+    runVintageAtZeroDriveTests();
 
     // Grit round trips exercise both double Vintage states and the Cream/Grit transition.
     // Allow five seconds for the reset filters to settle before comparing to uninterrupted
