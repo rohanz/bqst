@@ -1290,15 +1290,19 @@ void presentation(BqtAudioProcessor& processor)
         feed = std::make_unique<AudioFeed>(processor);
         pump(0.3);
 
-        // Bypass with the message thread stalled from the first bypassed frame on: the fall
+        // Bypass with the message thread stalled from the moment bypass is switched: the fall
         // reaches the screen at display rate (it is the clock's, not JUCE's), and once the
         // needles are at rest the clock stops committing by itself, with no message-thread call.
+        // Bypass is switched inside the measured window, with no event loop pass before it: the
+        // fall lasts about a third of a second from the moment of the switch, and one event loop
+        // pass on a hosted CI runner can take most of that, leaving nothing moving to measure.
         auto* bypass = processor.state().getParameter("bypass");
-        bypass->setValueNotifyingHost(1.0f);
-        pump(0.04);   // one display callback applies the bypassed look
         {
-            const auto fall = measure("bypass fall, message thread stalled 0.15 s",
-                                      [] { std::this_thread::sleep_for(std::chrono::milliseconds(150)); });
+            const auto fall = measure("bypass fall, message thread stalled 0.15 s", [bypass]
+            {
+                bypass->setValueNotifyingHost(1.0f);
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            });
             check(fall.pictures >= 0.8 * fall.refreshHz, "bypass fall: needle pictures reach the screen at display rate");
             // The clock commits changed readings only; the window is just nine frames, so the bar
             // stays at 0.8 here.
@@ -1311,7 +1315,9 @@ void presentation(BqtAudioProcessor& processor)
             check(still.pictures < 1.0, "bypassed at rest: nothing moves on screen");
             check(still.presents < 1.0, "bypassed at rest: the clock commits nothing, without the message thread");
         }
-        pump(0.3);
+        // The bypassed look is painted here, by the first display callback after the stall. The
+        // capture delivers one more picture a second after the last change on screen: wait it out.
+        pump(1.3);
         check(meters[0]->isNeedleNative() && meters[1]->isNeedleNative(), "bypassed at rest: needles stay in the layer");
         {
             const auto still = measureStill("bypassed at rest, message thread free 1 s", [] { pump(1.0); }, 1.0);
