@@ -890,10 +890,10 @@ void hosted(BqtAudioProcessor& processor)
 // Feeds the processor from its own thread the way a host's audio thread does: a 440 Hz tone whose
 // level swings slowly, so the needle never settles or rests on a stop. Paced like a host's audio
 // device, not by a plain sleep (a hosted CI runner oversleeps a 10 ms sleep_for so far that only
-// 20-25 blocks a second arrived): block n is due at start + n x 10 ms of wall time and a late
-// block is caught up at once, so the processor gets real-time audio, 100 blocks a second,
-// whatever a sleep overshoots by; behind by more than 100 ms (the thread was descheduled), the
-// schedule restarts from now instead of bursting. And like a host's audio
+// 20-25 blocks a second arrived): block n is due at start + n block periods of wall time and a late
+// block is caught up at once, so the processor gets real-time audio (100 blocks a second at the
+// default 10 ms) whatever a sleep overshoots by; behind by more than ten block periods (the thread
+// was descheduled), the schedule restarts from now instead of bursting. And like a host's audio
 // thread it runs under the real-time (time-constraint) policy, which wakes it on time instead of
 // in coalesced bursts.
 std::atomic<int> feedBlocks { 0 };          // diagnostic: blocks processed, beside each measure line
@@ -912,14 +912,16 @@ void makeAudioThreadRealtime(double periodMs)
 class AudioFeed
 {
 public:
-    explicit AudioFeed(BqtAudioProcessor& p) : processor(p)
+    // blockSize: the host buffer, at 48 kHz (480 = 10 ms).
+    explicit AudioFeed(BqtAudioProcessor& p, int blockSize = 480) : processor(p)
     {
-        thread = std::thread([this]
+        thread = std::thread([this, blockSize]
         {
             using clock = std::chrono::steady_clock;
-            constexpr auto blockPeriod = std::chrono::milliseconds(10);
-            makeAudioThreadRealtime(10.0);
-            juce::AudioBuffer<float> buffer(2, 480);
+            const auto periodMs = 1000.0 * blockSize / 48000.0;
+            const auto blockPeriod = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double, std::milli>(periodMs));
+            makeAudioThreadRealtime(periodMs);
+            juce::AudioBuffer<float> buffer(2, blockSize);
             juce::MidiBuffer midi;
             double phase = 0.0, time = 0.0;
             auto due = clock::now();
@@ -1275,6 +1277,19 @@ void presentation(BqtAudioProcessor& processor)
         check(throttled.callbacks <= 31.0, "throttled: JUCE callbacks limited to 30/s");
         check(meters[0]->isNeedleNative() && meters[1]->isNeedleNative(), "throttled: needles stayed native");
 
+        // A host buffer of 4096 samples, 85 ms: five or more refreshes per block. The needle still
+        // moves at every refresh, because the display plays the movement back on the wall clock
+        // instead of showing each block's result.
+        feed.reset();   // one feed at a time, like one audio device
+        feed = std::make_unique<AudioFeed>(processor, 4096);
+        pump(0.5);   // the playback settles on the new callback spacing
+        const auto largeBlocks = measure("host blocks of 4096, message thread stalled 2 s",
+                                         [] { std::this_thread::sleep_for(std::chrono::seconds(2)); });
+        atDisplayRate(largeBlocks, "host blocks of 4096");
+        feed.reset();
+        feed = std::make_unique<AudioFeed>(processor);
+        pump(0.3);
+
         // Bypass with the message thread stalled from the first bypassed frame on: the fall
         // reaches the screen at display rate (it is the clock's, not JUCE's), and once the
         // needles are at rest the clock stops committing by itself, with no message-thread call.
@@ -1285,8 +1300,8 @@ void presentation(BqtAudioProcessor& processor)
             const auto fall = measure("bypass fall, message thread stalled 0.15 s",
                                       [] { std::this_thread::sleep_for(std::chrono::milliseconds(150)); });
             check(fall.pictures >= 0.8 * fall.refreshHz, "bypass fall: needle pictures reach the screen at display rate");
-            // The clock commits changed readings only, and the feed publishes every 10 ms of wall
-            // time with scheduling jitter, so in nine frames one may bring no new reading.
+            // The clock commits changed readings only; the window is just nine frames, so the bar
+            // stays at 0.8 here.
             check(fall.presents >= 0.8 * fall.refreshHz, "bypass fall: clock presents at display rate");
             // Still stalled (no event loop runs between these measurements) while the fall ends.
             measure("bypass fall ends, message thread stalled 2.5 s",

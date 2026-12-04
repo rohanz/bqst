@@ -283,10 +283,11 @@ bool BqtVuMeter::presentNeedle()
     geometry.needleColour = colourOf(needleColour);
     geometry.dotColour = colourOf(needleColour.darker(0.35f));
 
-    // Read on the clock thread at every refresh: the audio-side movement, lock-free.
+    // Read on the clock thread at every refresh: the audio-side movement played back on the wall
+    // clock (a new position at every refresh at any host block size), lock-free.
     auto reading = [&processor = audioProcessor, meterSide = side]
     {
-        return bqst::vu::vuDeflectionToScaleFraction(processor.getMeterLevel(meterSide));
+        return bqst::vu::vuDeflectionToScaleFraction(processor.getMeterDisplayLevel(meterSide));
     };
     return nativeNeedle.present(peer->getNativeHandle(), geometry, displayedLevel, std::move(reading));
 }
@@ -467,7 +468,7 @@ void BqtVuMeter::rebuildStaticLayer(float layerScale)
 
 bool BqtVuMeter::updateLevel()
 {
-    const auto raw = audioProcessor.getMeterLevel(side);
+    const auto raw = audioProcessor.getMeterDisplayLevel(side);
     const auto previousLevel = lastPaintedLevel;
     displayedLevel = bqst::vu::vuDeflectionToScaleFraction(raw);
 

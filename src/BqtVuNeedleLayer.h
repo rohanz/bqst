@@ -6,10 +6,11 @@
 // Why: a painted needle can only move when the host's message thread lets JUCE run its display
 // callback and paint. Hosts throttle that thread (Ableton Live was seen delivering 60 callbacks a
 // second, and fewer while busy), so a painted needle cannot follow a 120 Hz screen. The needle's
-// physics already run on the audio side and can be read from any thread at any instant
-// (bqt::MeterCapture::level), so on macOS a display-link thread bound to the editor's screen reads
-// the reading at every refresh and moves the needle layer in a Core Animation transaction of its
-// own. Those commits reach the screen without the message thread (see tests/vu_needle_tests.mm,
+// physics already run on the audio side, and its position for any instant can be read from any
+// thread (bqt::MeterCapture::displayLevel: the 1 ms movement played back on the wall clock, so it
+// changes at every refresh whatever the host block size), so on macOS a display-link thread bound
+// to the editor's screen reads it at every refresh and moves the needle layer in a Core Animation
+// transaction of its own. Those commits reach the screen without the message thread (see tests/vu_needle_tests.mm,
 // which captures the window while the message thread is stalled).
 //
 // Division of work:

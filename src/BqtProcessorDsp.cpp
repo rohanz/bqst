@@ -732,6 +732,11 @@ float BqtAudioProcessor::getMeterLevel(int sideIndex) const
     return meterCapture[static_cast<size_t>(juce::jlimit(0, 1, sideIndex))].level(juce::Time::getMillisecondCounterHiRes() * 0.001);
 }
 
+float BqtAudioProcessor::getMeterDisplayLevel(int sideIndex) const
+{
+    return meterCapture[static_cast<size_t>(juce::jlimit(0, 1, sideIndex))].displayLevel(juce::Time::getMillisecondCounterHiRes() * 0.001);
+}
+
 // Runs at the host sample rate, before any upsampling. The shelves are linear, so oversampling
 // them bought nothing but CPU -- and because their coefficients were designed at whatever the
 // oversampled rate happened to be, the EQ curve moved when the oversampling control moved.
@@ -921,6 +926,11 @@ void BqtAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
 
     for (int offset = 0; offset < totalSamples;)
         offset += processSubBlock(left + offset, right + offset, juce::jmin(preparedBlockSize, totalSamples - offset));
+
+    // The block is the host's from now: one instant for both needles' display clocks.
+    const auto audioDone = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    for (auto& meter : meterCapture)
+        meter.endCallback(audioDone);
 }
 
 int BqtAudioProcessor::processSubBlock(float* left, float* right, int numSamples)

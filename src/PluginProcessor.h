@@ -69,8 +69,13 @@ public:
     juce::AudioProcessorValueTreeState& state() { return parameters; }
     // A/B compare slots (message thread). Live with the processor so they survive the editor closing.
     bqt::CompareSlots& compare() { return compareSlots; }
-    // Physical needle deflection relative to 0 VU (1.0 = -18 dBFS RMS sine).
+    // Physical needle deflection relative to 0 VU (1.0 = -18 dBFS RMS sine): the movement after the
+    // audio processed so far, so it changes once per host block.
     float getMeterLevel(int sideIndex) const;
+    // The same movement as a needle on screen shows it now: played back on the wall clock, so it
+    // changes at every call at any host block size (bqt::MeterCapture::displayLevel). Any thread;
+    // lock-free. This is what the VU meters draw.
+    float getMeterDisplayLevel(int sideIndex) const;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 

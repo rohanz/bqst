@@ -196,6 +196,9 @@ Implemented in the current build:
 - Per-side output trim.
 - Per-side VU-style saturation output meters in the editor.
 - VU meter calibration: 0 VU = -18 dBFS with sample-time moving-coil ballistics reaching 99% in 300 ms.
+  The audio thread records the movement every 1 ms; the needle on screen plays those positions back at
+  the audio's own clock (each host block from when its callback has processed it, 1 ms late), so it moves at
+  every screen refresh whatever the host buffer size, on the same path at the same time at any size.
 - Realtime/render oversampling up to 8x around the saturation stage.
 - Oversampling latency reporting with global-bypass delay matching.
 - Global bypass uses a short dry/wet crossfade to avoid clicky hard switching.
@@ -319,11 +322,11 @@ show its real rate next to the callback rate above:
 - `needle_presents_per_s`: changed needle positions the clock committed to the system
   compositor per second of the actual interval (one commit moves both needles). The
   clock commits only when a reading changed, so it should equal `refresh_hz` whenever a
-  native needle is moving and the audio side publishes at least once a refresh, even in
-  an interval with `frames=0`. It is lower when host blocks are longer than a refresh
-  (the reading then changes once a block), and 0 while the needles stand still (bypassed
-  and at rest, or fully released) or both are painted (a cover over them that does not
-  report its shape; the clock stops then).
+  native needle is moving, at any host buffer size (the reading is the movement played
+  back on the wall clock, see `bqt::MeterCapture::displayLevel`), even in an interval
+  with `frames=0`. It is 0 while the needles stand still (bypassed and at rest, or fully
+  released) or both are painted (a cover over them that does not report its shape; the
+  clock stops then).
 - `needle_gap_max_ms`: the longest time between two consecutive commits in the
   interval, while the clock was running (a refresh skipped because the message thread
   was changing a needle at that instant shows up here). A needle that stood still for

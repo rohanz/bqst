@@ -53,6 +53,7 @@ constexpr double testGainsDb[] { -6.0, -3.0, -1.0, 1.0, 3.0, 6.0 };
 int main()
 {
     testMetering(check);
+    testMeterDisplay(check);
     // Grit autogain: exactly unity at zero drive, finite, in (0, 1], monotonically non-increasing.
     {
         const auto grit = bqt::SaturationType::transformer;

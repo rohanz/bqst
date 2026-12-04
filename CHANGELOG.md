@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The VU needles now move smoothly at every screen refresh whatever buffer size the host uses.
+  With large buffers (2048 samples and up) they used to move in steps, 10 to 20 times a second.
+  How they respond to the music is unchanged.
+
 ## 1.4.0
 
 - New saturation type, bloom: valve-style saturation, from gentle warmth to heavy drive. The

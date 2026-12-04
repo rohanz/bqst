@@ -215,6 +215,9 @@ Important files:
 - `src/BqtEditorLayout.cpp`: faceplate painting and component layout.
 - `src/BqtEditorInteraction.cpp`: undo behavior, linked control mirroring, tooltips/readouts, hover behavior.
 - `src/BqtEditorWidgets.cpp/.h`: custom look-and-feel, knobs, buttons, VU meters, readout bubble.
+- `src/BqtMetering.h`: the VU movement (`bqt::MeterCapture`, run on the audio thread) and the display
+  reading the needles draw. `src/BqtVuMeter.cpp`: the meter face and needle; `src/BqtVuNeedleLayer*`: the
+  macOS native needle layer and the display-link clock that moves it.
 - `src/BqtPresetManager.cpp/.h`: factory/user preset handling.
 - `tests/dsp_tests.cpp`: dependency-free unit tests for `BqtDsp.h`.
 - `scripts/check.sh`: local build + unit test + pluginval check.
@@ -255,6 +258,13 @@ keep them:
   (`prepareToPlay` reports directly).
 - `processBlock` clears unused output channels and returns early if handed fewer
   than two channels.
+- VU meters: the audio thread runs the needle's movement (`bqt::MeterCapture`, 1 ms steps in sample
+  time) and only publishes it: one atomic store per 1 ms position into a fixed ring, and a lock-free
+  snapshot per push. Readers (the native needle's display-link clock, the painted needle's timer) call
+  `getMeterDisplayLevel` / `MeterCapture::displayLevel`, which plays those positions back at the audio's
+  own clock (each block from when its callback has processed it, 1 ms late, later only if blocks come late),
+  so the needle moves at every screen refresh with the same path and timing at any host buffer size. `getMeterLevel` is the movement itself (it steps once per host block). Keep
+  any further display work on the reader side.
 
 The DSP unit tests and `pluginval --strictness-level 10` (both run by
 `scripts/check.sh`) guard these — keep them green.
