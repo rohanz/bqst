@@ -95,7 +95,7 @@ differing Vintage history decays out through Grit's 5 Hz DC blocker. Everything 
 and scenarios 1, 3–7 and 9 entirely, is byte-identical. Adding bloom left scenarios 1–9
 byte-identical. Refitting Grit's Autogain table from program material (1.4.0) changes
 only the three Grit scenarios, 4, 8 and 9 (all Autogain on); scenarios 1–3, 5–7 and 10–14
-are byte-identical. Moving bloom's controls per sample across each control block (after 1.4.0) changes only the
+are byte-identical. Moving bloom's controls per sample across each control block (1.4.1) changes only the
 bloom scenarios, 10–14, and only through their start-up: each starts with the Drive ramping from 0 over 20 ms, a
 Drive move, and the different circuit history then decays (largest difference 0.004-0.024 in the first 100 ms,
 under 4e-4 from 100 ms, about 1e-5 or less in the last 100 ms); scenarios 1–9 are byte-identical. Moving Cream's

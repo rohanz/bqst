@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.1
 
 - The VU needles now move smoothly at every screen refresh whatever buffer size the host uses.
   With large buffers (2048 samples and up) they used to move in steps, 10 to 20 times a second.
