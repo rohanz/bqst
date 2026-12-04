@@ -7,8 +7,10 @@
   How they respond to the music is unchanged.
 - Fast Drive moves (a jump, or quick automation) are now smooth on all three types, cream, grit
   and bloom. During such a move the sound used to change in small steps every 16 samples, which
-  could add a slight roughness (on grit only with Autogain on). A held Drive sounds exactly as
-  before.
+  could add a slight roughness (on grit only with Autogain on). On cream a fast move to or from
+  Drive 0 also changed the sound much faster over its last or first moment than over the rest;
+  cream's Drive moves now change the sound at an even pace from start to end. A held Drive
+  sounds exactly as before.
 
 ## 1.4.0
 

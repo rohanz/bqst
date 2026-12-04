@@ -7,6 +7,7 @@
 // Deliberately dependency-free (BqtDsp.h only uses the standard library) so the test target builds
 // and runs in milliseconds without linking JUCE.
 
+#include "../src/BqtDrivePath.h"
 #include "../src/BqtDsp.h"
 #include "meter_tests.h"
 
@@ -196,6 +197,51 @@ int main()
         bqt::encodeMidSide(ml, mr, 8);
         for (auto s : mr)
             check(s == 0.0f, "mono input has exactly zero side");
+    }
+
+    // Cream's Drive path (BqtDrivePath.h): a move runs linearly in Cream's drive, and its ends are the exact knobs.
+    {
+        const auto& taper = bqt::creamDriveTaper;
+        for (int i = 1; i < bqt::cream::knobPoints; ++i)
+            check(bqt::cream::knobDrive[i] > bqt::cream::knobDrive[i - 1], "Cream's taper is strictly increasing");
+        auto worstRoundTrip = 0.0;
+        for (int i = 0; i <= 18000; ++i)
+        {
+            const auto knob = i / 18000.0;
+            worstRoundTrip = std::fmax(worstRoundTrip, std::abs(taper.toKnob(taper.toDrive(knob)) - knob));
+        }
+        check(worstRoundTrip < 1.0e-12, "Cream's inverse taper inverts the taper");
+        check(taper.toKnob(-1.0) == 0.0 && taper.toKnob(100.0) == 1.0, "Cream's inverse taper clamps to the knob range");
+
+        const float moves[][2] { { 1.0f, 0.0f }, { 0.0f, 0.5f }, { 1.0f, 1.0f / 3.0f }, { 0.02f, 0.03f } };
+        auto worstPace = 0.0;
+        auto ordered = true;
+        for (const auto& move : moves)
+        {
+            const auto from = move[0], to = move[1];
+            bqt::DriveMove path;
+            path.begin(&taper, from, to);
+            check(path.knob(from) == from && path.knob(to) == to,
+                  "a Drive path starts and ends at the exact knobs");
+            const auto start = taper.toDrive(from), end = taper.toDrive(to);
+            auto previous = from;
+            for (int step = 1; step < 960; ++step)
+            {
+                const auto share = step / 960.0;
+                const auto linear = static_cast<float>(from + (to - from) * share);
+                const auto knob = path.knob(linear);
+                const auto shareTaken = (static_cast<double>(linear) - from) / (static_cast<double>(to) - from);
+                worstPace = std::fmax(worstPace, std::abs(taper.toDrive(knob) - (start + (end - start) * shareTaken))
+                                                     / std::abs(end - start));
+                ordered = ordered && (to > from ? knob >= previous : knob <= previous);
+                previous = knob;
+            }
+        }
+        check(worstPace < 1.0e-6, "a Cream Drive move runs linearly in Cream's drive");
+        check(ordered, "a Drive path moves monotonically");
+        bqt::DriveMove linearPath;
+        linearPath.begin(nullptr, 1.0f, 0.0f);
+        check(linearPath.knob(0.25f) == 0.25f, "without a taper the path is the linear knob ramp");
     }
 
     if (failures == 0)

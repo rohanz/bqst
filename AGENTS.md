@@ -102,9 +102,14 @@ under 4e-4 from 100 ms, about 1e-5 or less in the last 100 ms); scenarios 1–9 
 and Grit's controls and compensation the same way changes scenarios 1–6, 8 and 9, again only through the start-up
 Drive ramp (largest difference 5e-4 to 6e-3 in the first 20 ms, under 2.7e-3 from 20 ms, under 5e-6 from 100 ms;
 Cream/EQ scenarios byte-identical again from about 0.5 s, the Grit ones decay to float rounding, about 1e-7, through
-their DC blockers); scenario 7 (no saturation) and 10–14 are byte-identical. Native arm64 Release, Apple clang 21:
-SHA-256 of scenarios 1–9 `135f41ff23601653866a14ca490c3143d9eeb79e6f4df0bff1a8dd8ef50941a6` (before the Cream and
-Grit glide `e104fb6719335c54460dff0c6102b3c91d49fa755396ea96f62dcb9644a5bef4`, before the refit
+their DC blockers); scenario 7 (no saturation) and 10–14 are byte-identical. Moving Cream's Drive along its own
+drive (`bqt::DriveMove`) changes only the Cream scenarios, 1, 2, 3, 5 and 6, and only through the start-up Drive ramp
+(largest difference 0.03-0.06 in the first 20 ms, under 1.5e-3 from 20 ms, under 1.2e-4 from 100 ms, byte-identical
+again from 0.58-0.68 s); the Grit scenarios 4, 8 and 9, scenario 7 and 10–14 are byte-identical. Native arm64 Release,
+Apple clang 21: SHA-256 of scenarios 1–9 `19775fa19784b4c3ebb6664099edf62e8099a00c1e1def82574854f797ebb0e2`, all 14
+`4999a44174976ed73abb1d757b31fa5160d102e82da423f364489e4f13f8a4c8` (before the Cream Drive path
+`135f41ff23601653866a14ca490c3143d9eeb79e6f4df0bff1a8dd8ef50941a6`, all 14
+`1e14556a56f34623d7936f87ae91dd6592ccd08aa06cd273596b840f9854c020`; before the Cream and Grit glide `e104fb6719335c54460dff0c6102b3c91d49fa755396ea96f62dcb9644a5bef4`, before the refit
 `267301f2a5cc5371938b2b9c0bd806c6f8a9c9945b093291d976059fe1655cda`; toolchain-specific). Run `scripts/check.sh` before handing off or releasing.
 
 ## Public macOS Release Signing
@@ -264,6 +269,16 @@ keep them:
   sample (bloom inside `TubeModel`, Cream and the captured Grit path through `bqt::ControlGlide`, Grit's captured
   alignment and colour likewise), and the drive-derived autogain ramps per sample (`TubeAutoGainRamp`, for every
   type). With the Drive held nothing moves. The Autogain on/off blend is smoothed per sample.
+- The Drive smoother ramps the knob linearly over 20 ms; Cream takes that ramp's progress along its own drive
+  (`bqt::DriveMove`, `src/BqtDrivePath.h`): a Cream move runs linearly in the drive the clipper sees, mapped back to
+  the knob value that then goes to the model, the colour ramp and the autogain as before. Its taper rises about ten
+  times faster per knob dB below 1 dB than above, so a linear knob ramp to or from 0 bent the output there. Each new
+  target (and an oversampling change, or a change away from Cream, during a Cream move) starts a new 20 ms move from
+  the knob reached; a change to Cream during a move keeps the move's remaining time; both ends are
+  the exact knobs, so a held Drive reaches the DSP unchanged. Grit and bloom keep the linear knob ramp: for bloom the
+  same mapping through its internal drive (dB) was measured and left out (its remaining roughness on fast moves is the
+  valve stages settling, and the level moved further from the held levels). A Cream move costs about 20 ns per
+  processed sample (the inverse taper lookup), only while the Drive moves.
 - Latency is reported off the audio thread: the audio thread only stores the new
   value in `currentLatencySamples` and raises `latencyNeedsReporting`; the
   processor's 20 Hz timer calls `setLatencySamples()` on the message thread
@@ -400,7 +415,7 @@ out = v + (DCblock(v) - v) * color     Cream's own DC blocker (dcBlockerHz = 5 H
 ```
 
 - **Drive** is the knob mapped through the generated taper table `knobDrive[]` (0.25 dB
-  steps, linearly interpolated). The taper is perceptually even (nonlinear energy rises
+  steps, linearly interpolated; strictly increasing, which `bqt::DriveMove` relies on to invert it). The taper is perceptually even (nonlinear energy rises
   linearly in dB with the knob) and starts at exactly 0, so knob 0 is an exact bypass and
   the clipper and even-harmonic path vanish continuously as drive goes to 0. Low knob
   settings are real low drive, not a wet/dry blend.
@@ -587,8 +602,9 @@ bloom after the reference changes:
    for information, `BQST_DRIVE_SWEEP_DUMP=<csv>` writes the points. These bounds are the release limits
    for bloom, each with its measured value in a
    comment beside it. `tests/drive_jump_tests.cpp` (also in `BqstChainTests`) jumps the Drive (18 -> 6, 6 -> 18,
-   18 -> 0, 0 -> 9 dB; Autogain off and on; oversampling off, 2x, 4x) and bounds the output's curvature during the
-   move against the worst held Drive the move passes, for bloom, Cream and Grit. The limits that need the
+   18 -> 0, 0 -> 9 dB; Autogain off and on; oversampling off, 2x, 4x), and interrupts and reverses moves with a second
+   change inside a host block, and bounds the output's curvature during the move against the worst held Drive the
+   move passes, for bloom, Cream and Grit. The limits that need the
    reference drum/mix clips are checked outside CTest (step 4).
 3. **Golden render:** scenarios 10–14 change with the reference; scenarios 1–9 must not (see Fast Local
    Checks).

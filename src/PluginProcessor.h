@@ -10,6 +10,7 @@
 #include <juce_dsp/juce_dsp.h>
 
 #include "BqtCompareSlots.h"
+#include "BqtDrivePath.h"
 #include "BqtDsp.h"
 #include "BqtLegacyGrit.h"
 #include "BqtMetering.h"
@@ -180,6 +181,8 @@ private:
     void processSaturationStage(float* left, float* right, int numSamples);
     void processEq(float* samples, int numSamples, int sideIndex);
     void processSide(float* samples, int numSamples, int sideIndex);
+    float drivePathValue(size_t side, float linear) const noexcept;
+    void restartDriveMove(size_t side, const bqt::DriveTaper* taper);
     void applyLatencyDelay(float* samples, int numSamples, int sideIndex);
     void updateMeter(int sideIndex, const float* samples, int numSamples);
     int getActiveOversamplingIndex() const;
@@ -219,7 +222,10 @@ private:
     juce::SmoothedValue<float> globalBypassMix;
     std::array<juce::SmoothedValue<float>, 2> eqLowGainDb;
     std::array<juce::SmoothedValue<float>, 2> eqHighGainDb;
+    // The Drive knob (0..1), ramped linearly over 20 ms. Cream takes the ramp's progress along its taper's drive
+    // instead (driveMove, bqt::DriveMove: no taper for Grit and bloom, the linear ramp itself).
     std::array<juce::SmoothedValue<float>, 2> driveAmount;
+    std::array<bqt::DriveMove, 2> driveMove;
     std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative>, 2> driveGain;
     std::array<juce::SmoothedValue<float>, 2> saturationMix;
     std::array<juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative>, 2> outputTrimGain;

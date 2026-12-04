@@ -23,17 +23,23 @@
 //
 // Cream and Grit run the same protocol (their models' controls, Grit's captured-path alignment and colour, and the
 // compensation of all three types move per sample across each control block the same way).
-// Cream: 1.25 on every jump but 18 -> 0; measured at most 1.00. 18 -> 0: 4.5. Below 1 dB of Drive Cream's drive table
-// rises about ten times faster per knob dB than above it (0 -> 0.43 over the first dB, then about 0.04 per dB), so the
-// last 50 samples of a 20 ms move to 0 change the sound much faster than the rest, and the output shows that one bend
-// (a single peak about 1 dB before the end); recomputing the controls at every sample shows it larger (3.0-5.0), so it
-// is the taper's shape, not a control-block corner. Measured at most 3.90 (Autogain off, oversampling off). The
-// 0 -> 9 move passes the same bend at half the speed and stays within its held figures.
+// Cream: 1.25 on every jump; measured at most 1.00. Below 1 dB of Drive Cream's drive table rises about ten times
+// faster per knob dB than above it (0 -> 0.43 over the first dB, then about 0.04 per dB). With the knob ramped linearly
+// the last 50 samples of a 20 ms move to 0 changed the sound much faster than the rest and the output bent there
+// (18 -> 0 measured 2.5-3.9, bound 4.5); Cream's moves now run at an even pace in its drive (BqtDrivePath.h), and
+// 18 -> 0 measures at most 0.88.
 // Grit: 1.25 on every jump; measured at most 1.00 (its waveform's own curvature is large, the original path being a
 // clipper).
 // Before the per-sample control moves (1.4.0) Cream measured 0.93-7.8 on 18 -> 6 and 6 -> 18, 13-85 on 18 -> 0 and
 // 8.9-48 on 0 -> 9; Grit measured up to 4.89 with Autogain on (its compensation stepped every 16 samples) and at
 // most 1.00 with it off.
+//
+// Interrupted and reversed moves (a second change inside a host block while the first move runs: 18 -> 0 then 9 after
+// 300 samples, 0 -> 18 then back to 0 after 500, 6 -> 0 then 3 after 900; oversampling off and 2x), against the held
+// settings over the whole range they pass. Each new target starts a new 20 ms move from where the Drive is, so there is
+// no step, but a reversal is a corner. Cream: 3.5, measured at most 2.86, that corner (0 -> 18 -> 0; on the knob ramp
+// the same run measured 5.06, from the bends at 0 dB, and the corner itself 1.71: on its drive path Cream's drive
+// moves faster at the turn). bloom: 2.5, measured at most 2.21 (6 -> 0 -> 3). Grit: 1.25, measured at most 0.76.
 //
 // Linked into BqstChainTests and called from its main().
 
@@ -92,18 +98,32 @@ enum Type
     grit
 };
 
+// A move interrupted `at` samples (48 kHz) after the jump by a new target `then`.
+struct Turn
+{
+    float from, to;
+    int at;
+    float then;
+};
+
+constexpr Turn turns[] { { 18.0f, 0.0f, 300, 9.0f }, { 0.0f, 18.0f, 500, 0.0f }, { 6.0f, 0.0f, 900, 3.0f } };
+
+// move / steady bounds for the turns (see the top of the file).
+double turnBoundFor(Type type)
+{
+    return type == cream ? 3.5 : type == bloom ? 2.5 : 1.25;
+}
+
 // move / steady bounds for Cream and Grit (see the top of the file); bloom's are in `jumps`.
 double boundFor(Type type, const Jump& j)
 {
-    if (type == bloom)
-        return j.bound;
-    if (type == cream && j.to == 0.0f)
-        return 4.5;
-    return 1.25;
+    return type == bloom ? j.bound : 1.25;
 }
 
-// os: 0 off, 1 2x, 2 4x. Holds `from` until jumpAt, then `to`; returns `length` samples of the left output.
-std::vector<float> run(Type type, bool autoGain, int os, float from, float to, int length)
+// os: 0 off, 1 2x, 2 4x. Holds `from` until jumpAt, then `to` (and `then` from `thenAt` samples after the jump, if
+// given); returns `length` samples of the left output.
+std::vector<float> run(Type type, bool autoGain, int os, float from, float to, int length, float then = -1.0f,
+                       int thenAt = 0)
 {
     auto p = std::make_unique<BqtAudioProcessor>();
     p->setPlayConfigDetails(2, 2, rate, block);
@@ -137,7 +157,21 @@ std::vector<float> run(Type type, bool autoGain, int os, float from, float to, i
             buffer.setSample(1, i, v);
             phase += increment;
         }
-        p->processBlock(buffer, midi);
+        // The second change lands inside a host block: process up to it, change, process the rest.
+        const auto turn = then >= 0.0f && jumpAt + thenAt >= done && jumpAt + thenAt < done + block
+                        ? jumpAt + thenAt - done : 0;
+        if (turn > 0)
+        {
+            juce::AudioBuffer<float> head(buffer.getArrayOfWritePointers(), 2, 0, turn);
+            p->processBlock(head, midi);
+        }
+        if (then >= 0.0f && jumpAt + thenAt == done + turn)
+        {
+            setParam(*p, "aDrive", then);
+            setParam(*p, "bDrive", then);
+        }
+        juce::AudioBuffer<float> tail(buffer.getArrayOfWritePointers(), 2, turn, block - turn);
+        p->processBlock(tail, midi);
         for (int i = 0; i < block; ++i)
             out.push_back(buffer.getSample(0, i));
     }
@@ -170,10 +204,9 @@ double heldCurvature(Type type, bool autoGain, int os, float drive)
     return value;
 }
 
-// The worst held curvature at any Drive the move passes (0.5 dB grid plus both ends).
-double steadyAlong(Type type, bool autoGain, int os, const Jump& j)
+// The worst held curvature at any Drive from lo to hi (0.5 dB grid plus both ends).
+double steadyAlong(Type type, bool autoGain, int os, float lo, float hi)
 {
-    const auto lo = std::min(j.from, j.to), hi = std::max(j.from, j.to);
     auto worst = std::max(heldCurvature(type, autoGain, os, lo), heldCurvature(type, autoGain, os, hi));
     for (auto d = std::floor(lo * 2.0f) / 2.0f + 0.5f; d < hi; d += 0.5f)
         worst = std::max(worst, heldCurvature(type, autoGain, os, d));
@@ -190,7 +223,7 @@ int runDriveJumpTests()
             for (const bool autoGain : { false, true })
                 for (const auto& j : jumps)
                 {
-                    const auto steady = steadyAlong(type, autoGain, os, j);
+                    const auto steady = steadyAlong(type, autoGain, os, std::min(j.from, j.to), std::max(j.from, j.to));
                     const auto move = maxCurvature(run(type, autoGain, os, j.from, j.to, total), jumpAt, jumpAt + moveWindow);
                     const auto ratio = move / steady;
                     worst[type] = std::max(worst[type], ratio);
@@ -206,6 +239,26 @@ int runDriveJumpTests()
                                             "passes (within the jump's bound)"
                                           : "grit: a fast Drive move is as smooth as the held Drive settings it "
                                             "passes (within the jump's bound)");
+                }
+    // Interrupted and reversed moves: a second Drive change lands inside a host block while the first move runs.
+    for (const auto type : { bloom, cream, grit })
+        for (int os = 0; os < 2; ++os)
+            for (const bool autoGain : { false, true })
+                for (const auto& t : turns)
+                {
+                    const auto lo = std::min({ t.from, t.to, t.then }), hi = std::max({ t.from, t.to, t.then });
+                    const auto steady = steadyAlong(type, autoGain, os, lo, hi);
+                    const auto move = maxCurvature(run(type, autoGain, os, t.from, t.to, total, t.then, t.at), jumpAt,
+                                                   jumpAt + moveWindow);
+                    const auto ratio = move / steady;
+                    worst[type] = std::max(worst[type], ratio);
+                    std::printf("drive turn %-5s os %-3s autogain %-3s %4.1f -> %4.1f, after %3d samples -> %4.1f dB: "
+                                "steady %.5f, move %.5f, ratio %.2f\n",
+                                type == bloom ? "bloom" : type == cream ? "cream" : "grit", osNames[os],
+                                autoGain ? "on" : "off", static_cast<double>(t.from), static_cast<double>(t.to), t.at,
+                                static_cast<double>(t.then), steady, move, ratio);
+                    check(ratio <= turnBoundFor(type), "an interrupted or reversed Drive move is as smooth as the held "
+                                                          "Drive settings it passes (within its bound)");
                 }
     std::printf("drive jumps: worst move / steady curvature bloom %.2f, cream %.2f, grit %.2f\n", worst[bloom],
                 worst[cream], worst[grit]);

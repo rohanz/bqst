@@ -32,6 +32,17 @@ void snapToTarget(Smoother& smoother)
     smoother.setCurrentAndTargetValue(smoother.getTargetValue());
 }
 
+// Starts a linear ramp from `from` to `to` (exactly `to` at its end, or at once if they are equal).
+template <typename Smoother>
+void startRamp(Smoother& smoother, float from, float to)
+{
+    smoother.setCurrentAndTargetValue(from);
+    if (juce::approximatelyEqual(from, to))
+        smoother.setCurrentAndTargetValue(to);
+    else
+        smoother.setTargetValue(to);
+}
+
 // Stack-based coefficient factory: returns a std::array by value, so assigning it into
 // an already-sized Filter coefficients object updates it in place with no heap allocation
 // (unlike Coefficients::makeXxx, which news a ref-counted object every call).
@@ -211,6 +222,7 @@ void BqtAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         eqLowGainDb[index].setCurrentAndTargetValue(0.0f);
         eqHighGainDb[index].setCurrentAndTargetValue(0.0f);
         driveAmount[index].setCurrentAndTargetValue(0.0f);
+        driveMove[index].begin(driveMove[index].along(), 0.0f, 0.0f);
         driveGain[index].setCurrentAndTargetValue(1.0f);
         saturationMix[index].setCurrentAndTargetValue(1.0f);
         outputTrimGain[index].setCurrentAndTargetValue(1.0f);
@@ -513,7 +525,21 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
     const auto source = satSourceSide(smoothIndex);
     const auto driveDb = loadValue(paramPtrs.drive[source]);
     const auto satType = static_cast<bqt::SaturationType>(activeConfig.satType[smoothIndex]);
-    driveAmount[smoothIndex].setTargetValue(driveDb / 18.0f);
+    // Cream moves the Drive at an even pace in its own drive (bqt::DriveMove), Grit and bloom along the knob. On
+    // Cream's path a new target starts a new 20 ms move from the knob the current one has reached, so a reversed or
+    // interrupted move has no step; a type switch during a move continues it from there likewise.
+    const auto pathTaper = satType == bqt::SaturationType::density ? &bqt::creamDriveTaper : nullptr;
+    if (pathTaper != driveMove[smoothIndex].along())
+        restartDriveMove(smoothIndex, pathTaper);
+    const auto driveTarget = driveDb / 18.0f;
+    if (pathTaper == nullptr)
+        driveAmount[smoothIndex].setTargetValue(driveTarget);
+    else if (! juce::approximatelyEqual(driveTarget, driveAmount[smoothIndex].getTargetValue()))
+    {
+        const auto at = drivePathValue(smoothIndex, driveAmount[smoothIndex].getCurrentValue());
+        startRamp(driveAmount[smoothIndex], at, driveTarget);
+        driveMove[smoothIndex].begin(pathTaper, at, driveAmount[smoothIndex].getTargetValue());
+    }
     autoGainBlend[smoothIndex].setTargetValue(loadFlag(paramPtrs.autoGain) ? 1.0f : 0.0f);
     driveGain[smoothIndex].setTargetValue(dbToGain(driveDb * saturationDriveScale));
     saturationMix[smoothIndex].setTargetValue(loadValue(paramPtrs.mix[source]) / 100.0f);
@@ -594,7 +620,7 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
         {
             // Smooth drive, pre-drive gain, mix and the drive-derived autogain per sample so
             // automating them ramps within the block instead of stepping once per block.
-            const auto drive = driveAmount[smoothIndex].getNextValue();
+            const auto drive = drivePathValue(smoothIndex, driveAmount[smoothIndex].getNextValue());
             const auto driveGainValue = driveGain[smoothIndex].getNextValue();
             const auto mix = saturationMix[smoothIndex].getNextValue();
             const auto autoGainAmount = autoGainBlend[smoothIndex].getNextValue();
@@ -603,7 +629,7 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
             if (gainRamp.phase == 0)
             {
                 auto ahead = driveAmount[smoothIndex];
-                const auto driveNext = ahead.skip(controlInterval);
+                const auto driveNext = drivePathValue(smoothIndex, ahead.skip(controlInterval));
                 auto fromGain = 1.0f, toGain = 1.0f;
                 if (isTube)
                 {
@@ -718,6 +744,24 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
         samples[sample] *= outputTrimGain[smoothIndex].getNextValue();
 
     updateMeter(sideIndex, samples, numSamples);
+}
+
+float BqtAudioProcessor::drivePathValue(size_t side, float linear) const noexcept
+{
+    return driveMove[side].knob(linear);
+}
+
+// The side's Drive moves along `taper` from now on (a type change). A move in progress continues from the knob it has
+// reached. Coming from the linear knob ramp (Grit, bloom), it keeps its remaining time and the rest of it runs along
+// the new taper; coming from Cream's path, the linear ramp's value is not the knob reached, so it restarts from there
+// as a new 20 ms move.
+void BqtAudioProcessor::restartDriveMove(size_t side, const bqt::DriveTaper* taper)
+{
+    auto& smoother = driveAmount[side];
+    const auto at = drivePathValue(side, smoother.getCurrentValue());
+    if (smoother.isSmoothing() && driveMove[side].along() != nullptr)
+        startRamp(smoother, at, smoother.getTargetValue());
+    driveMove[side].begin(taper, at, smoother.getTargetValue());
 }
 
 void BqtAudioProcessor::applyLatencyDelay(float* samples, int numSamples, int sideIndex)
@@ -856,7 +900,18 @@ void BqtAudioProcessor::applyOversamplingFactorChange(int oversamplingIndex, dou
     for (int side = 0; side < 2; ++side)
     {
         const auto index = static_cast<size_t>(side);
-        rerate(driveAmount[index]);
+        // On Cream's path the Drive restarts from the knob its move has reached (not the linear ramp's value).
+        if (driveMove[index].along() == nullptr)
+            rerate(driveAmount[index]);
+        else
+        {
+            auto& smoother = driveAmount[index];
+            const auto at = drivePathValue(index, smoother.getCurrentValue());
+            const auto target = smoother.getTargetValue();
+            smoother.reset(effectiveRate, parameterSmoothingSeconds);
+            startRamp(smoother, at, target);
+            driveMove[index].begin(driveMove[index].along(), at, smoother.getTargetValue());
+        }
         rerate(driveGain[index]);
         rerate(saturationMix[index]);
         rerate(outputTrimGain[index]);
