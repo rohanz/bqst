@@ -3,8 +3,11 @@
 // Cream saturation: a soft-knee clipper between a high-shelf emphasis pair, with a low-passed
 // even-harmonic path and its own DC blocker. Constants come from the generated BqtCreamParams.h
 // (tools/cream_model). Per channel, at the oversampled rate, double precision, no allocation.
-// Must stay sample-identical to tools/cream_model density/bqst_export.py:bqst_render.
+// Must stay sample-identical to tools/cream_model density/bqst_export.py:bqst_render (setKnob without a glide).
+// In the plugin (setKnob with a glide length) the Drive-dependent values move per sample across each control block
+// (bqt::ControlGlide): a fixed blend per sample while the knob moves, nothing while it is held.
 
+#include "BqtControlGlide.h"
 #include "BqtCreamParams.h"
 
 #include <algorithm>
@@ -34,22 +37,36 @@ public:
         setOnePoleLowpass(lowPath, cream::lf2Hz);
         setOnePoleHighpass(dcBlocker, cream::dcBlockerHz);
         applyKnob();
+        landControls();
     }
 
+    // Clears the filter state; a control move in progress lands at its end.
     void reset()
     {
         emphasis.reset();
         deemphasis.reset();
         lowPath.reset();
         dcBlocker.reset();
+        landControls();
     }
 
-    void setKnob(double knobDb)
+    // Control rate. glideSamples 0 (the reference): the knob's values apply at once. glideSamples n > 0 (the plugin,
+    // once per control block): they move per sample from where they are, reaching the knob's values at the n-th
+    // following sample; a move not yet at its end continues from where it has got to. With the knob held nothing
+    // moves: exactly the n = 0 output.
+    void setKnob(double knobDb, int glideSamples = 0)
     {
-        if (std::equal_to<double>{}(knobDb, controls.knob)) // exact: only a real controls.knob change recomputes
-            return;
-        controls.knob = knobDb;
-        applyKnob();
+        const auto changed = ! std::equal_to<double>{}(knobDb, controls.knob); // exact: only a real change recomputes
+        if (changed)
+        {
+            controls.knob = knobDb;
+            applyKnob();
+        }
+        if (changed || glide.moving())
+        {
+            glide.start(targetValues(), glideSamples);
+            applyRunning();
+        }
     }
 
     // Control values are separate from filter histories so stereo sharing cannot copy state.
@@ -62,24 +79,31 @@ public:
             return;
         }
         controls = value;
-        static_cast<FilterCoefficients&>(deemphasis) = controls.postCoefficients;
+        landControls();
     }
     void copyDriveFrom(const CreamModel& source) { setDriveControls(source.driveControls()); }
 
     double process(double x)
     {
-        if (controls.drive <= 0.0)
+        if (glide.moving())
+        {
+            glide.advance();
+            applyRunning();
+        }
+        const auto& r = glide.values();
+        if (r[vDrive] <= 0.0)
             return x;
 
+        const auto push = r[vPush];
         const auto u = emphasis.process(x);
-        const auto z = controls.push * u;
-        auto v = (clip(z + cream::bias) - controls.biasOffset) / controls.push;
+        const auto z = push * u;
+        auto v = (clip(z + cream::bias) - controls.biasOffset) / push;
         const auto low = lowPath.process(z);
-        v += controls.lowScale * low * low;
+        v += r[vLowScale] * low * low;
         v = deemphasis.process(v);
         // Blended in with colour like the emphasis tilt: a full 5 Hz high-pass at knob 0.1 dB
         // would break continuity with the exact bypass.
-        return v + (dcBlocker.process(v) - v) * controls.color;
+        return v + (dcBlocker.process(v) - v) * r[vColor];
     }
 
     static double driveForKnob(double knobDb)
@@ -175,15 +199,44 @@ private:
         // coefficient values (and history) untouched; rate changes still rebuild it.
         if (! std::equal_to<double>{}(post, controls.appliedPostDb) || ! std::equal_to<double>{}(fs, controls.appliedPostRate))
         {
-            setHighShelf(deemphasis, cream::emphHz, cream::emphQ, post);
+            Biquad shelf;
+            setHighShelf(shelf, cream::emphHz, cream::emphQ, post);
             controls.appliedPostDb = post;
             controls.appliedPostRate = fs;
-            controls.postCoefficients = static_cast<const FilterCoefficients&>(deemphasis);
+            controls.postCoefficients = static_cast<const FilterCoefficients&>(shelf);
         }
+    }
+
+    // The Drive-dependent values the kernel runs, in glide order. biasOffset does not depend on the knob.
+    enum : size_t { vDrive, vPush, vLowScale, vColor, vB0, vB1, vB2, vA1, vA2, numValues };
+    using Glide = ControlGlide<numValues>;
+
+    Glide::Values targetValues() const noexcept
+    {
+        const auto& c = controls.postCoefficients;
+        return { controls.drive, controls.push, controls.lowScale, controls.color, c.b0, c.b1, c.b2, c.a1, c.a2 };
+    }
+
+    // The de-emphasis shelf runs the glide's coefficients (its history is kept).
+    void applyRunning() noexcept
+    {
+        const auto& r = glide.values();
+        deemphasis.b0 = r[vB0];
+        deemphasis.b1 = r[vB1];
+        deemphasis.b2 = r[vB2];
+        deemphasis.a1 = r[vA1];
+        deemphasis.a2 = r[vA2];
+    }
+
+    void landControls() noexcept
+    {
+        glide.jump(targetValues());
+        applyRunning();
     }
 
     double fs = 176400.0;
     DriveControls controls;
     Biquad emphasis, deemphasis, lowPath, dcBlocker;
+    Glide glide;
 };
 } // namespace bqt

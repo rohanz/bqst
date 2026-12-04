@@ -332,7 +332,7 @@ void BqtAudioProcessor::resetSaturationState()
         model.reset();
     for (auto& slew : tubeCompSlew)
         slew.reset();
-    for (auto& ramp : tubeAutoGain)
+    for (auto& ramp : autoGainRamp)
         ramp.reset();
 
     for (auto& side : filters)
@@ -538,12 +538,12 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
     // autogain is exactly unity, so the wet signal is exactly the shelf.
     const auto vintageOn = activeConfig.vintage;
     const auto wetPathRuns = (driveActive || vintageOn) && mixActive;
-    // Tube's compensation slew, ramp and control-block phase restart after any block without the Tube path.
+    // The compensation ramp and control-block phase restart after any block without the wet path; Tube's
+    // compensation slew after any block without the Tube path.
     if (! wetPathRuns || satType != bqt::SaturationType::tube)
-    {
         tubeCompSlew[smoothIndex].reset();
-        tubeAutoGain[smoothIndex].reset();
-    }
+    if (! wetPathRuns)
+        autoGainRamp[smoothIndex].reset();
 
     if (wetPathRuns)
     {
@@ -567,22 +567,28 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
         // bqt::CreamModel. The Vintage shelves are the exception: when Vintage is on they apply at
         // full strength (the path runs at Drive 0 too, so there is no step). When it is off they
         // are 0 dB shelves and keep the ramp only so Vintage-off output stays byte-identical.
-        auto autoGain = 1.0f;
-        auto capturedAlignment = 1.0f;
-        auto capturedColor = 0.0f;
-        // Tube: its control block is fixed in host time (16 host samples, i.e. 16 x the oversampling factor at
-        // the oversampled rate), so its per-block knob work does not grow with oversampling. The control-block
-        // phase persists across host blocks (in tubeAutoGain), so knob updates and slew steps fall on the same
-        // host samples whatever the host block size. Its compensation goes through the rise slew once per block
-        // (bqt::TubeCompSlew, in host time, one full control block per step) and ramps linearly per sample across
-        // each block, from where the previous ramp was heading to the slewed value predicted for the next block's
-        // start, instead of stepping. Cream and Grit keep their 16-sample steps.
+        // Drive-dependent controls, all three types alike: the control block is fixed in host time (16 host
+        // samples, i.e. 16 x the oversampling factor at the oversampled rate), so the per-block knob work does not
+        // grow with oversampling. The control-block phase persists across host blocks (in autoGainRamp), so knob
+        // updates fall on the same host samples whatever the host block size. At each block start the model's
+        // controls are recomputed for the Drive predicted at the next block's start and move there per sample
+        // across the block (with the Drive held: exactly the held values, nothing moves), and the compensation
+        // ramps linearly per sample from where the previous ramp was heading to its value there. The first block
+        // after the ramp restarts begins at the current Drive's values. Tube's compensation also goes through the
+        // rise slew once per block (bqt::TubeCompSlew, in host time, one full control block per step).
         const auto oversamplingFactor = activeConfig.oversamplingIndex >= 0 ? 2 << activeConfig.oversamplingIndex : 1;
-        const auto tubeControlInterval = controlRateInterval * oversamplingFactor;
+        const auto controlInterval = controlRateInterval * oversamplingFactor;
         const auto hostRate = currentSampleRate / static_cast<double>(oversamplingFactor);
-        auto& tubeRamp = tubeAutoGain[smoothIndex];
-        if (tubeRamp.phase >= tubeControlInterval)
-            tubeRamp.phase = 0;
+        auto& gainRamp = autoGainRamp[smoothIndex];
+        if (gainRamp.phase >= controlInterval)
+            gainRamp.phase = 0;
+        auto& capturedGlide = gritCapturedGlide[smoothIndex];
+        const auto capturedControls = [](float driveValue) -> bqt::ControlGlide<2>::Values
+        {
+            const auto knob = bqt::GritHybrid::capturedKnob(driveValue * 18.0);
+            return { static_cast<double>(bqt::GritHybrid::capturedAlignment(driveValue * 18.0)),
+                     static_cast<double>(static_cast<float>(std::min(1.0, knob / 6.0))) };
+        };
 
         for (int sample = 0; sample < numSamples; ++sample)
         {
@@ -593,13 +599,14 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
             const auto mix = saturationMix[smoothIndex].getNextValue();
             const auto autoGainAmount = autoGainBlend[smoothIndex].getNextValue();
 
-            // Refresh drive-dependent controls and static wet compensation at the control rate.
-            if (isTube)
+            // Refresh drive-dependent controls and the wet compensation at the control rate.
+            if (gainRamp.phase == 0)
             {
-                if (tubeRamp.phase == 0)
+                auto ahead = driveAmount[smoothIndex];
+                const auto driveNext = ahead.skip(controlInterval);
+                auto fromGain = 1.0f, toGain = 1.0f;
+                if (isTube)
                 {
-                    auto ahead = driveAmount[smoothIndex];
-                    const auto driveNext = ahead.skip(tubeControlInterval);
                     auto& slew = tubeCompSlew[smoothIndex];
                     const auto fromDb = slew.advance(
                         bqt::TubeModel::compDbForKnob(static_cast<double>(drive) * 18.0),
@@ -607,34 +614,38 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
                     const auto toDb = slew.peek(
                         bqt::TubeModel::compDbForKnob(static_cast<double>(driveNext) * 18.0),
                         controlRateInterval, hostRate);
-                    // The first block after a reset starts at the slewed (= table) value; later ones continue the
-                    // previous ramp's end point exactly.
-                    const auto from = tubeRamp.started ? tubeRamp.target : static_cast<float>(std::pow(10.0, fromDb / 20.0));
-                    tubeRamp.start(from, static_cast<float>(std::pow(10.0, toDb / 20.0)), tubeControlInterval);
-                    // The model's controls move the same way: per sample across this block, to the Drive predicted
-                    // for the next block's start (with the Drive held: exactly the held value, nothing moves).
-                    tubeModels[smoothIndex].setKnob(static_cast<double>(driveNext) * 18.0, tubeControlInterval);
+                    fromGain = static_cast<float>(std::pow(10.0, fromDb / 20.0));
+                    toGain = static_cast<float>(std::pow(10.0, toDb / 20.0));
+                    tubeModels[smoothIndex].setKnob(static_cast<double>(driveNext) * 18.0, controlInterval);
                 }
-                if (++tubeRamp.phase == tubeControlInterval)
-                    tubeRamp.phase = 0;
-                autoGain = tubeRamp.next();
-            }
-            else if (sample % controlRateInterval == 0)
-            {
-                if (isDensity)
+                else if (isDensity)
                 {
-                    autoGain = bqt::saturationAutoGain(drive, satType);
-                    creamModels[smoothIndex].setKnob(static_cast<double>(drive) * 18.0);
+                    fromGain = bqt::saturationAutoGain(drive, satType);
+                    toGain = bqt::saturationAutoGain(driveNext, satType);
+                    if (! gainRamp.started)
+                        creamModels[smoothIndex].setKnob(static_cast<double>(drive) * 18.0);
+                    creamModels[smoothIndex].setKnob(static_cast<double>(driveNext) * 18.0, controlInterval);
                 }
                 else
                 {
-                    const auto capturedKnob = bqt::GritHybrid::capturedKnob(drive * 18.0);
-                    gritLabModels[smoothIndex].setKnob(capturedKnob);
-                    capturedAlignment = bqt::GritHybrid::capturedAlignment(drive * 18.0);
-                    capturedColor = static_cast<float>(std::min(1.0, capturedKnob / 6.0));
-                    autoGain = bqt::GritHybrid::autoGain(drive * 18.0f);
+                    fromGain = bqt::GritHybrid::autoGain(drive * 18.0f);
+                    toGain = bqt::GritHybrid::autoGain(driveNext * 18.0f);
+                    auto& lab = gritLabModels[smoothIndex];
+                    if (! gainRamp.started)
+                    {
+                        lab.setKnob(bqt::GritHybrid::capturedKnob(drive * 18.0));
+                        capturedGlide.jump(capturedControls(drive));
+                    }
+                    lab.setKnob(bqt::GritHybrid::capturedKnob(driveNext * 18.0), controlInterval);
+                    capturedGlide.start(capturedControls(driveNext), controlInterval);
                 }
+                // The first block after a restart starts at the current Drive's value; later ones continue the
+                // previous ramp's end point exactly.
+                gainRamp.start(gainRamp.started ? gainRamp.target : fromGain, toGain, controlInterval);
             }
+            if (++gainRamp.phase == controlInterval)
+                gainRamp.phase = 0;
+            const auto autoGain = gainRamp.next();
 
             const auto color = juce::jmin(1.0f, drive * colorationRampScale);
             const auto vintageAmount = vintageOn ? 1.0f : color;
@@ -662,6 +673,9 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
                 const auto gritDrive = static_cast<GritValue>(drive);
                 const auto gritVintageAmount = vintageOn ? GritValue(1)
                     : std::min(GritValue(1), gritDrive * GritValue(colorationRampScale));
+                capturedGlide.advance();
+                const auto capturedAlignment = capturedGlide.values()[0];
+                const auto capturedColor = capturedGlide.values()[1];
                 const auto capturedVintageAmount = vintageOn ? GritValue(1) : static_cast<GritValue>(capturedColor);
                 auto capturedValue = static_cast<GritValue>(gritLabModels[smoothIndex].process(input));
                 capturedValue += (sideFilters.hybridCapturedVintage.processSample(capturedValue)

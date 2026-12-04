@@ -203,9 +203,13 @@ private:
     // Tube's compensation rise slew per side (control rate). Restarts at its target whenever the side's Tube path
     // did not run in a block.
     std::array<bqt::TubeCompSlew, 2> tubeCompSlew;
-    // Tube's per-sample compensation ramp and control-block phase per side, kept across host blocks so the control
-    // blocks (knob updates and slew steps) stay fixed in host time for any host block size. Resets with tubeCompSlew.
-    std::array<bqt::TubeAutoGainRamp, 2> tubeAutoGain;
+    // The per-sample compensation ramp and control-block phase per side, for every saturation type, kept across host
+    // blocks so the control blocks (knob updates, glides and Tube's slew steps) stay fixed in host time for any host
+    // block size. Restarts whenever the side's wet path did not run in a block.
+    std::array<bqt::TubeAutoGainRamp, 2> autoGainRamp;
+    // Grit: the alignment and colour of its captured path ({alignment, colour}), moved per sample across each control
+    // block like the models' controls.
+    std::array<bqt::ControlGlide<2>, 2> gritCapturedGlide;
     bqt::TubeRateTables tubeTables;
     std::array<std::unique_ptr<juce::dsp::Oversampling<float>>, 3> oversamplers;
     std::array<juce::AudioBuffer<float>, 2> dryBuffers;

@@ -9,11 +9,11 @@
 //   oversampling latency);
 // - steady: the largest curvature with the Drive held (settled, 200 ms) at each Drive the move passes (0.5 dB grid and
 //   both ends), the worst of them: the curvature the output has anyway at those settings.
-// Every jump (18 -> 6, 6 -> 18, 18 -> 0, 0 -> 9 dB), Autogain off and on, oversampling off, 2x and 4x: move / steady at
-// most the jump's bound.
+// Every type, every jump (18 -> 6, 6 -> 18, 18 -> 0, 0 -> 9 dB), Autogain off and on, oversampling off, 2x and 4x:
+// move / steady at most the jump's bound.
 //
-// Bounds. 18 -> 6, 6 -> 18, 18 -> 0: 1.25. The waveform really does change shape during the move, so the move may
-// pass the held figures a little without any corner; measured at most 1.13 (6 -> 18, Autogain off, 2x), the bound
+// Bloom's bounds. 18 -> 6, 6 -> 18, 18 -> 0: 1.25. The waveform really does change shape during the move, so the move
+// may pass the held figures a little without any corner; measured at most 1.13 (6 -> 18, Autogain off, 2x), the bound
 // leaves room above that for toolchain differences. 0 -> 9: 6.0. That move runs through the taper's bridge (Drive
 // 5.5-7.5 dB), where the internal drive moves up to about 10 dB per knob dB and the taper is piecewise linear: a 20 ms
 // move crosses its slope changes within a few samples, and the output shows them (as it would with the controls
@@ -21,8 +21,19 @@
 // path are almost clean (steady about 0.0003). Measured at most 5.23 (Autogain off, oversampling off).
 // Before the per-sample control moves (1.4.0) bloom measured 3.9-15 on the first three jumps and 45-92 on 0 -> 9.
 //
-// Cream runs the same protocol for comparison and is printed, not asserted: it switches its controls and its
-// compensation every 16 samples too and measures 0.9-85 here (largest on moves to and from Drive 0).
+// Cream and Grit run the same protocol (their models' controls, Grit's captured-path alignment and colour, and the
+// compensation of all three types move per sample across each control block the same way).
+// Cream: 1.25 on every jump but 18 -> 0; measured at most 1.00. 18 -> 0: 4.5. Below 1 dB of Drive Cream's drive table
+// rises about ten times faster per knob dB than above it (0 -> 0.43 over the first dB, then about 0.04 per dB), so the
+// last 50 samples of a 20 ms move to 0 change the sound much faster than the rest, and the output shows that one bend
+// (a single peak about 1 dB before the end); recomputing the controls at every sample shows it larger (3.0-5.0), so it
+// is the taper's shape, not a control-block corner. Measured at most 3.90 (Autogain off, oversampling off). The
+// 0 -> 9 move passes the same bend at half the speed and stays within its held figures.
+// Grit: 1.25 on every jump; measured at most 1.00 (its waveform's own curvature is large, the original path being a
+// clipper).
+// Before the per-sample control moves (1.4.0) Cream measured 0.93-7.8 on 18 -> 6 and 6 -> 18, 13-85 on 18 -> 0 and
+// 8.9-48 on 0 -> 9; Grit measured up to 4.89 with Autogain on (its compensation stepped every 16 samples) and at
+// most 1.00 with it off.
 //
 // Linked into BqstChainTests and called from its main().
 
@@ -77,16 +88,27 @@ constexpr Jump jumps[] { { 18.0f, 6.0f, 1.25 }, { 6.0f, 18.0f, 1.25 }, { 18.0f, 
 enum Type
 {
     cream,
-    bloom
+    bloom,
+    grit
 };
+
+// move / steady bounds for Cream and Grit (see the top of the file); bloom's are in `jumps`.
+double boundFor(Type type, const Jump& j)
+{
+    if (type == bloom)
+        return j.bound;
+    if (type == cream && j.to == 0.0f)
+        return 4.5;
+    return 1.25;
+}
 
 // os: 0 off, 1 2x, 2 4x. Holds `from` until jumpAt, then `to`; returns `length` samples of the left output.
 std::vector<float> run(Type type, bool autoGain, int os, float from, float to, int length)
 {
     auto p = std::make_unique<BqtAudioProcessor>();
     p->setPlayConfigDetails(2, 2, rate, block);
-    setParam(*p, "aSatType", 0.0f);
-    setParam(*p, "bSatType", 0.0f);
+    setParam(*p, "aSatType", type == grit ? 1.0f : 0.0f);
+    setParam(*p, "bSatType", type == grit ? 1.0f : 0.0f);
     setParam(*p, "satTube", type == bloom ? 1.0f : 0.0f);
     setParam(*p, "autoGain", autoGain ? 1.0f : 0.0f);
     setParam(*p, "osRealtime", static_cast<float>(os));
@@ -162,8 +184,8 @@ double steadyAlong(Type type, bool autoGain, int os, const Jump& j)
 int runDriveJumpTests()
 {
     const char* osNames[] { "off", "2x", "4x" };
-    double worst[2] {}; // per type: the largest move / steady over all runs
-    for (const auto type : { bloom, cream })
+    double worst[3] {}; // per type: the largest move / steady over all runs
+    for (const auto type : { bloom, cream, grit })
         for (int os = 0; os < 3; ++os)
             for (const bool autoGain : { false, true })
                 for (const auto& j : jumps)
@@ -173,15 +195,20 @@ int runDriveJumpTests()
                     const auto ratio = move / steady;
                     worst[type] = std::max(worst[type], ratio);
                     std::printf("drive jump %-5s os %-3s autogain %-3s %4.1f -> %4.1f dB: steady %.5f, move %.5f, "
-                                "ratio %.2f%s\n",
-                                type == bloom ? "bloom" : "cream", osNames[os], autoGain ? "on" : "off",
-                                static_cast<double>(j.from), static_cast<double>(j.to), steady, move, ratio,
-                                type == bloom ? "" : " (comparison, not asserted)");
-                    if (type == bloom)
-                        check(ratio <= j.bound, "bloom: a fast Drive move is as smooth as the held Drive settings it "
-                                                "passes (within the jump's bound)");
+                                "ratio %.2f\n",
+                                type == bloom ? "bloom" : type == cream ? "cream" : "grit", osNames[os],
+                                autoGain ? "on" : "off",
+                                static_cast<double>(j.from), static_cast<double>(j.to), steady, move, ratio);
+                    check(ratio <= boundFor(type, j),
+                          type == bloom   ? "bloom: a fast Drive move is as smooth as the held Drive settings it "
+                                            "passes (within the jump's bound)"
+                          : type == cream ? "cream: a fast Drive move is as smooth as the held Drive settings it "
+                                            "passes (within the jump's bound)"
+                                          : "grit: a fast Drive move is as smooth as the held Drive settings it "
+                                            "passes (within the jump's bound)");
                 }
-    std::printf("drive jumps: worst move / steady curvature bloom %.2f, cream %.2f\n", worst[bloom], worst[cream]);
+    std::printf("drive jumps: worst move / steady curvature bloom %.2f, cream %.2f, grit %.2f\n", worst[bloom],
+                worst[cream], worst[grit]);
     if (jumpFailures == 0)
         std::printf("Drive jump tests passed.\n");
     return jumpFailures;

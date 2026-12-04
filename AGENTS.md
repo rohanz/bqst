@@ -98,9 +98,13 @@ only the three Grit scenarios, 4, 8 and 9 (all Autogain on); scenarios 1–3, 5�
 are byte-identical. Moving bloom's controls per sample across each control block (after 1.4.0) changes only the
 bloom scenarios, 10–14, and only through their start-up: each starts with the Drive ramping from 0 over 20 ms, a
 Drive move, and the different circuit history then decays (largest difference 0.004-0.024 in the first 100 ms,
-under 4e-4 from 100 ms, about 1e-5 or less in the last 100 ms); scenarios 1–9 are byte-identical. Native arm64 Release,
-Apple clang 21: SHA-256 of scenarios 1–9
-`e104fb6719335c54460dff0c6102b3c91d49fa755396ea96f62dcb9644a5bef4` (before the refit
+under 4e-4 from 100 ms, about 1e-5 or less in the last 100 ms); scenarios 1–9 are byte-identical. Moving Cream's
+and Grit's controls and compensation the same way changes scenarios 1–6, 8 and 9, again only through the start-up
+Drive ramp (largest difference 5e-4 to 6e-3 in the first 20 ms, under 2.7e-3 from 20 ms, under 5e-6 from 100 ms;
+Cream/EQ scenarios byte-identical again from about 0.5 s, the Grit ones decay to float rounding, about 1e-7, through
+their DC blockers); scenario 7 (no saturation) and 10–14 are byte-identical. Native arm64 Release, Apple clang 21:
+SHA-256 of scenarios 1–9 `135f41ff23601653866a14ca490c3143d9eeb79e6f4df0bff1a8dd8ef50941a6` (before the Cream and
+Grit glide `e104fb6719335c54460dff0c6102b3c91d49fa755396ea96f62dcb9644a5bef4`, before the refit
 `267301f2a5cc5371938b2b9c0bd806c6f8a9c9945b093291d976059fe1655cda`; toolchain-specific). Run `scripts/check.sh` before handing off or releasing.
 
 ## Public macOS Release Signing
@@ -254,9 +258,12 @@ keep them:
   the signal through. Only a model without shared tables (tests, tools) builds its
   own; `TubeModel::ownTableBuilds` counts that, and the tests check it stays put.
 - Drive, pre-drive gain and mix are smoothed per sample inside `processSide` (do not go back to
-  `SmoothedValue::skip`, which steps once per block and zippers on automation). The drive-derived autogain is
-  re-evaluated from the smoothed Drive every 16 processing samples (Cream, Grit) or ramped per sample between
-  control blocks (bloom); the Autogain on/off blend is smoothed per sample.
+  `SmoothedValue::skip`, which steps once per block and zippers on automation). All three types share one
+  control block, fixed in host time (16 host samples) with its phase kept across host blocks: at each block start the
+  model's Drive-dependent controls are recomputed for the Drive predicted at the next block's start and move there per
+  sample (bloom inside `TubeModel`, Cream and the captured Grit path through `bqt::ControlGlide`, Grit's captured
+  alignment and colour likewise), and the drive-derived autogain ramps per sample (`TubeAutoGainRamp`, for every
+  type). With the Drive held nothing moves. The Autogain on/off blend is smoothed per sample.
 - Latency is reported off the audio thread: the audio thread only stores the new
   value in `currentLatencySamples` and raises `latencyNeedsReporting`; the
   processor's 20 Hz timer calls `setLatencySamples()` on the message thread
@@ -581,7 +588,7 @@ bloom after the reference changes:
    for bloom, each with its measured value in a
    comment beside it. `tests/drive_jump_tests.cpp` (also in `BqstChainTests`) jumps the Drive (18 -> 6, 6 -> 18,
    18 -> 0, 0 -> 9 dB; Autogain off and on; oversampling off, 2x, 4x) and bounds the output's curvature during the
-   move against the worst held Drive the move passes (Cream printed for comparison). The limits that need the
+   move against the worst held Drive the move passes, for bloom, Cream and Grit. The limits that need the
    reference drum/mix clips are checked outside CTest (step 4).
 3. **Golden render:** scenarios 10–14 change with the reference; scenarios 1–9 must not (see Fast Local
    Checks).
@@ -661,9 +668,11 @@ Why not live RMS/LUFS matching inside the plugin:
 - it can behave like hidden compression/pumping
 - LUFS is better for offline calibration than real-time per-block gain correction
 
-Cream and Grit: evaluated once per `controlRateInterval` (16 processing samples) and held over it, applied to the
-wet signal before the mix: Cream through `bqt::saturationAutoGain(drive01, type)` in `BqtDsp.h`, Grit through
-`GritHybrid::autoGain`. Only the Autogain on/off blend is smoothed per sample. Tube: see below.
+Cream and Grit: evaluated once per control block (16 host samples, shared with Tube) at the Drive predicted for
+the next block's start and ramped linearly per sample from the previous block's end value (`TubeAutoGainRamp`;
+with the Drive held the ramp is flat at exactly the table value), applied to the wet signal before the mix: Cream
+through `bqt::saturationAutoGain(drive01, type)` in `BqtDsp.h`, Grit through `GritHybrid::autoGain`. The Autogain
+on/off blend is smoothed per sample. Tube: see below.
 
 **Cream** is a lookup into the generated static table `bqt::cream::autoGainDb[]` (0.5 dB
 knob steps, linearly interpolated; exactly 0 dB at knob 0). It is calibrated offline for a
@@ -688,8 +697,8 @@ kept only as history; running it would overwrite the header.
 
 **Tube** uses `TubeModel::compDbForKnob`, the generated compensation table in
 `BqtTubeParams.h` (scaled in dB by the fade weight, so exactly 0 dB at knob 0), at the user knob value.
-Unlike Cream and Grit it is not stepped every 16 samples: once per Tube control block it goes through a
-rise slew (`TubeCompSlew`, `tube::compRiseMs`; a falling target applies at once), and the gain ramps
+Like Cream's and Grit's it ramps per sample between control blocks; in addition, once per control block it goes
+through a rise slew (`TubeCompSlew`, `tube::compRiseMs`; a falling target applies at once), and the gain ramps
 linearly per sample between the slewed values at the block's start and the next block's start. The slew
 keeps a fast Drive rise from overshooting while the valve stages build their heavy-drive offsets. Comes
 only from the exporter; never hand-edit it.

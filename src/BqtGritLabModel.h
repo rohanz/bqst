@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BqtControlGlide.h"
 #include "BqtGritLabParams.h"
 #include <algorithm>
 #include <array>
@@ -12,6 +13,8 @@ namespace bqt
 // four bounded flux-like paths model low-frequency curvature. All memory is per channel.
 // Drive uses the generated perceptual taper; setReferenceKnob retains measured landmarks.
 // A fitted output knee retains captured limiting; its physical origin is not identified.
+// In the plugin (setKnob with a glide length) the Drive-dependent values (colour, push) move per sample across each
+// control block (bqt::ControlGlide); with the knob held nothing moves.
 class GritLabModel
 {
 public:
@@ -25,14 +28,18 @@ public:
         dc.prepare(sampleRate, 1.0);
     }
 
+    // Clears the filter state; a control move in progress lands at its end.
     void reset()
     {
         for (auto& f : loss) f.reset();
         for (auto& f : core) f.reset();
         dc.reset();
+        glide.jump(targetValues());
     }
 
-    void setReferenceKnob(double db)
+    // glideSamples 0: the knob's values apply at once. n > 0 (the plugin, once per control block): they move per
+    // sample from where they are, reaching the knob's values at the n-th following sample (see bqt::ControlGlide).
+    void setReferenceKnob(double db, int glideSamples = 0)
     {
         db = std::clamp(db, 0.0, 18.0);
         controls.colour = std::clamp(db / 3.0, 0.0, 1.0);
@@ -44,6 +51,7 @@ public:
             makeup += fraction * (gritlab::makeupDb[i] - gritlab::makeupDb[i - 1]);
         }
         controls.push = std::pow(10.0, makeup / 20.0);
+        glide.start(targetValues(), glideSamples);
     }
 
     template <size_t N>
@@ -56,9 +64,16 @@ public:
         return table[i] + (table[i + 1] - table[i]) * (position - static_cast<double>(i));
     }
 
-    void setKnob(double db) { setReferenceKnob(lookup(gritlab::referenceKnob, db)); }
+    void setKnob(double db, int glideSamples = 0)
+    {
+        setReferenceKnob(lookup(gritlab::referenceKnob, db), glideSamples);
+    }
     const DriveControls& driveControls() const noexcept { return controls; }
-    void setDriveControls(const DriveControls& value) noexcept { controls = value; }
+    void setDriveControls(const DriveControls& value) noexcept
+    {
+        controls = value;
+        glide.jump(targetValues());
+    }
     void copyDriveFrom(const GritLabModel& source) { setDriveControls(source.driveControls()); }
 
     static double autoGain(double db)
@@ -69,7 +84,9 @@ public:
     double process(double input)
     {
         // Even at zero colour the state can run warm; the return is bit-exact bypass.
-        const auto x = input * controls.push;
+        glide.advance();
+        const auto push = glide.values()[0], colour = glide.values()[1];
+        const auto x = input * push;
         if (! std::isfinite(x))
             return 0.0;
         const auto magnitude = std::abs(x);
@@ -104,7 +121,7 @@ public:
                                           1.0 / gritlab::outputKnee);
         y = std::copysign(gritlab::outputThreshold * std::min(ratio, 1.0) / denominator, y);
         y -= dc.process(y);
-        return input + (y / controls.push - input) * controls.colour;
+        return input + (y / push - input) * colour;
     }
 
 private:
@@ -129,5 +146,8 @@ private:
     std::array<Lowpass, gritlab::coreFrequencies.size()> core;
     Lowpass dc;
     DriveControls controls;
+    // The values process() runs: {push, colour}, the knob's (controls) or on the way to them.
+    ControlGlide<2> glide { { 1.0, 0.0 } };
+    ControlGlide<2>::Values targetValues() const noexcept { return { controls.push, controls.colour }; }
 };
 } // namespace bqt

@@ -470,9 +470,10 @@ int main(int argc, char** argv)
     line("the rest still run), so bloom minus Drive 0 is the kernel's share. Sweeping: Drive moving continuously");
     line("through the heavy range (1 Hz triangle 9..18 dB), so every control block (16 host samples) recomputes the");
     line("knob controls, the heavy-end bias and the operating-point move (worst case). Model alone: one channel,");
-    line("ns per processed (oversampled) sample.");
+    line("ns per processed (oversampled) sample. Cream and Grit: the whole plugin with that type, steady and sweeping");
+    line("(the same triangle), the sweep moving their controls per sample across every control block.");
     line("");
-    line("| host | OS | Drive 0 | bloom steady | bloom sweeping | kernel share (steady) | Cream | Grit | model ns/sample steady / sweeping |");
+    line("| host | OS | Drive 0 | bloom steady | bloom sweeping | kernel share (steady) | Cream steady / sweeping | Grit steady / sweeping | model ns/sample steady / sweeping |");
     line("|---|---|---|---|---|---|---|---|---|");
     for (auto host : { 44100.0, 48000.0 })
         for (int osIndex = 0; osIndex < 4; ++osIndex)
@@ -485,11 +486,13 @@ int main(int argc, char** argv)
             const auto bloom = best([&] { return pluginLoad(host, osIndex, Kind::tube, false); });
             const auto bloomSweep = best([&] { return pluginLoad(host, osIndex, Kind::tube, true); });
             const auto cream = best([&] { return pluginLoad(host, osIndex, Kind::cream, false); });
+            const auto creamSweep = best([&] { return pluginLoad(host, osIndex, Kind::cream, true); });
             const auto grit = best([&] { return pluginLoad(host, osIndex, Kind::grit, false); });
+            const auto gritSweep = best([&] { return pluginLoad(host, osIndex, Kind::grit, true); });
             std::snprintf(buf, sizeof(buf),
-                          "| %.1f kHz | %s | %.2f %% | %.2f %% | %.2f %% | %.2f %% | %.2f %% | %.2f %% | %.0f / %.0f |",
+                          "| %.1f kHz | %s | %.2f %% | %.2f %% | %.2f %% | %.2f %% | %.2f / %.2f %% | %.2f / %.2f %% | %.0f / %.0f |",
                           host / 1000.0, osIndex == 0 ? "Off" : (std::to_string(factor) + "x").c_str(), 100.0 * zero,
-                          100.0 * bloom, 100.0 * bloomSweep, 100.0 * (bloom - zero), 100.0 * cream, 100.0 * grit,
+                          100.0 * bloom, 100.0 * bloomSweep, 100.0 * (bloom - zero), 100.0 * cream, 100.0 * creamSweep, 100.0 * grit, 100.0 * gritSweep,
                           ns(one), ns(oneSweep));
             line(buf);
         }

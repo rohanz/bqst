@@ -471,10 +471,10 @@ struct TubeCompSlew
     double peek(double targetDb, int n, double fs) const { return started ? step(appliedDb, targetDb, n, fs) : targetDb; }
 };
 
-// The wet compensation ramp the processor runs for Tube: the slewed value at the block's start and at the next
-// block's start, moved linearly (in gain) per sample in between. With the Drive held and the slew settled both ends
-// are equal, the step is exactly 0 and the gain is exactly the applied value. The processor keeps one per side across
-// host blocks: `phase` is the position inside the current control block (so control blocks stay fixed in host time
+// The wet compensation ramp the processor runs for every saturation type (named for Tube, which had it first): the
+// value at the block's start and at the next block's start (for Tube, slewed), moved linearly (in gain) per sample in
+// between. With the Drive held and the slew settled both ends are equal, the step is exactly 0 and the gain is exactly
+// the applied value. The processor keeps one per side across host blocks: `phase` is the position inside the current control block (so control blocks stay fixed in host time
 // whatever the host block size), and each new ramp starts where the previous one was heading (`target`), so the gain
 // stays continuous even when the Drive's path differs slightly from the one predicted a block earlier.
 struct TubeAutoGainRamp
