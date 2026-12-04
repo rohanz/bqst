@@ -73,7 +73,8 @@ linker's signature on its binary, which does not seal the bundle) and the same v
 
 Unit tests live in `tests/dsp_tests.cpp` (pure `BqtDsp.h` helpers, no JUCE) and
 `tests/chain_tests.cpp` (the real processor through `processBlock`; it also links
-`tests/grit_precision_tests.cpp` and `tests/tube_tests.cpp`) and
+`tests/grit_precision_tests.cpp`, `tests/tube_tests.cpp`, `tests/compare_tests.cpp`, `tests/drive_sweep_tests.cpp`
+and `tests/drive_jump_tests.cpp`) and
 `tests/cream_model_tests.cpp` (the Cream model against its Python fixture) and
 `tests/tube_model_tests.cpp` (`BqstTubeTests`, the bloom model, see Tube model workflow), all
 gated by `BQST_BUILD_TESTS` and registered with CTest. `BqstGoldenRender` (not a CTest) renders
@@ -94,7 +95,11 @@ differing Vintage history decays out through Grit's 5 Hz DC blocker. Everything 
 and scenarios 1, 3–7 and 9 entirely, is byte-identical. Adding bloom left scenarios 1–9
 byte-identical. Refitting Grit's Autogain table from program material (1.4.0) changes
 only the three Grit scenarios, 4, 8 and 9 (all Autogain on); scenarios 1–3, 5–7 and 10–14
-are byte-identical. Native arm64 Release, Apple clang 21: SHA-256 of scenarios 1–9
+are byte-identical. Moving bloom's controls per sample across each control block (after 1.4.0) changes only the
+bloom scenarios, 10–14, and only through their start-up: each starts with the Drive ramping from 0 over 20 ms, a
+Drive move, and the different circuit history then decays (largest difference 0.004-0.024 in the first 100 ms,
+under 4e-4 from 100 ms, about 1e-5 or less in the last 100 ms); scenarios 1–9 are byte-identical. Native arm64 Release,
+Apple clang 21: SHA-256 of scenarios 1–9
 `e104fb6719335c54460dff0c6102b3c91d49fa755396ea96f62dcb9644a5bef4` (before the refit
 `267301f2a5cc5371938b2b9c0bd806c6f8a9c9945b093291d976059fe1655cda`; toolchain-specific). Run `scripts/check.sh` before handing off or releasing.
 
@@ -510,8 +515,17 @@ detail; keep the kernel's structure when the reference changes and only re-expor
   circuit from rest at the current operating point. With Vintage on the wet path still runs at Drive 0 and
   is exactly the Vintage shelf (see Vintage).
 - **Control rate.** `TubeModel::setKnob` runs once per control block, fixed in host time (16 host samples,
-  so 16 x the oversampling factor at the processing rate). It recomputes the controls when the knob moved
-  and moves the running circuit to the new operating point (`rebias`), as the reference does per block.
+  so 16 x the oversampling factor at the processing rate). It recomputes the controls when the knob moved.
+  The processor passes the Drive predicted for the next block's start and the block length
+  (`setKnob(knob, glideSamples)`): the controls then move per sample across the block, the gains that multiply each
+  other geometrically (one constant ratio per sample, so their products stay exact) and the rest linearly, and the
+  running circuit follows them per sample (`rebias` against the moving controls). A move to knob 0 runs to knob 0's
+  controls (wet weight 0, where the kernel returns its input exactly) and becomes the bypass at its end; starting
+  from rest (leaving knob 0, after a reset) starts at the new knob at once, as before, whatever ran before. So a fast Drive move has no
+  corner at the block starts (the reference, and `setKnob(knob)` without a glide, switch the controls and move the
+  operating point once per block, which showed as 16-sample steps on fast moves). With the knob held nothing moves:
+  the output is bit-identical to the reference path. The fixture and vector tests use the reference path. A move
+  costs about 40 ns per processed sample on top of the held cost (rebias and the blend), only while the Drive moves.
   The control-block phase and the compensation ramp persist per side across host blocks
   (`tubeAutoGain`, reset with the slew), so knob updates, slew steps and the output do not depend on the
   host block size (`BqstChainTests` renders blocks of 1, 16, 17, 31, 64, 256 and a varying sequence).
@@ -550,7 +564,9 @@ bloom after the reference changes:
    its end (Drive 1.8 dB), bounded output and decay to silence at every rate, rate independence, Drive
    trajectories (silence below -80 dBFS; music: sample peak during and after the move at most 1 dB over the held
    ends, sub-20 Hz at most 3 dB over the target held), the compensation rate (at most 0.12 dB per sample on a
-   Drive jump), the compensation slew, non-finite recovery, and that the guided
+   Drive jump), the compensation slew, non-finite recovery, no control-rate corners on Drive jumps (curvature at
+   the block starts with the glided controls at most 1.1 x that of controls recomputed every sample; switched once per
+   block it is 10-100 x), a held knob bit-identical with and without the glide, and that the guided
    bisections and shared tables equal the plain ones. It also checks the reference's larger test vectors (every
    manifest case of the `main` voicing at its own tolerance, the other voicings' cases skipped and counted, input
    from the manifest's float64 `input_<rate>.npy`; knob-0 Vintage-off cases bit-exact) when `BQST_TUBE_VECTORS` (CMake cache path, default
@@ -563,8 +579,10 @@ bloom after the reference changes:
    fundamental, so a step in generated data (taper, compensation) fails; `BQST_DRIVE_SWEEP_ALL=1` adds Cream and Grit
    for information, `BQST_DRIVE_SWEEP_DUMP=<csv>` writes the points. These bounds are the release limits
    for bloom, each with its measured value in a
-   comment beside it. The limits that need the reference
-   drum/mix clips are checked outside CTest (step 4).
+   comment beside it. `tests/drive_jump_tests.cpp` (also in `BqstChainTests`) jumps the Drive (18 -> 6, 6 -> 18,
+   18 -> 0, 0 -> 9 dB; Autogain off and on; oversampling off, 2x, 4x) and bounds the output's curvature during the
+   move against the worst held Drive the move passes (Cream printed for comparison). The limits that need the
+   reference drum/mix clips are checked outside CTest (step 4).
 3. **Golden render:** scenarios 10–14 change with the reference; scenarios 1–9 must not (see Fast Local
    Checks).
 4. **Evidence tools (not CTests):** `BqstRender <in.wav> <out.wav> [id=value ...] [--render]` renders a WAV

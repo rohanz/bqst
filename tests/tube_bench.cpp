@@ -59,10 +59,12 @@ double modelLoad(double host, int factor, int channels, bool sweep)
     const auto start = Clock::now();
     for (size_t i = 0; i < n; ++i)
     {
-        // knob refreshed at the processor's Tube control rate (every 16 host samples), as in the plugin
-        if (i % static_cast<size_t>(16 * factor) == 0)
+        // knob refreshed at the processor's Tube control rate (every 16 host samples), as in the plugin: the controls
+        // move per sample across the block to the next block's knob
+        const auto interval = static_cast<size_t>(16 * factor);
+        if (i % interval == 0)
             for (auto& m : models)
-                m.setKnob(sweep ? sweepKnob(static_cast<double>(i) / rate) : 12.0);
+                m.setKnob(sweep ? sweepKnob(static_cast<double>(i + interval) / rate) : 12.0, static_cast<int>(interval));
         for (auto& m : models)
             acc += m.process(x[i & 4095]);
     }

@@ -5,6 +5,9 @@
 - The VU needles now move smoothly at every screen refresh whatever buffer size the host uses.
   With large buffers (2048 samples and up) they used to move in steps, 10 to 20 times a second.
   How they respond to the music is unchanged.
+- bloom: fast Drive moves (a jump, or quick automation) are now smooth. During such a move the
+  sound used to change in small steps every 16 samples, which could add a slight roughness. A
+  held Drive sounds exactly as before, and cream and grit are unchanged.
 
 ## 1.4.0
 

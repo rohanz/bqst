@@ -229,6 +229,7 @@ if (BQST_BUILD_TESTS)
             tests/tube_tests.cpp
             tests/compare_tests.cpp
             tests/drive_sweep_tests.cpp
+            tests/drive_jump_tests.cpp
             src/PluginProcessor.cpp
             src/BqtParameterLayout.cpp
             src/BqtProcessorDsp.cpp

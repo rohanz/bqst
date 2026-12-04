@@ -17,7 +17,10 @@
 // - per sample rate: the parallel stage's grid-node table (TubeRateTables). Built off the audio thread for
 //   every rate the plugin can run at (host rate x 1/2/4/8) and only selected by prepare().
 // - per knob change (control rate): the Drive-0 fade, the heavy-end bias, the gentle-range layer
-//   (LF emphasis, brightness-envelope time constant, parallel amount), all filter coefficients and gains.
+//   (LF emphasis, brightness-envelope time constant, parallel amount), all filter coefficients and gains. In the
+//   plugin (setKnob with a glide length) these values then move per sample across the control block, from the
+//   previous set to the new one, and the circuit follows them; while the knob moves that is fixed per-sample work
+//   (a blend and the operating-point move), none while it is held.
 // - per sample: fixed arithmetic and a fixed number of table lookups (more in the heavy end, where the push-pull
 //   parallel stage runs twice); no allocation, no unbounded iteration.
 //
@@ -529,29 +532,65 @@ public:
         fs = sampleRate;
         selectGridTable();
         applyKnob();
+        glideToBypass = false;
+        finishGlide();
     }
 
-    // Clears all filter and nonlinear state; the next wet sample starts the circuit from rest.
+    // Clears all filter and nonlinear state; the next wet sample starts the circuit from rest. A move in progress
+    // lands at its end.
     void reset()
     {
         st.fill(0.0);
         pendingInit = true;
+        finishGlide();
     }
 
     // Control rate. knobDb is the Drive knob, 0..18 dB. Knob 0 is an exact bypass; the effect fades in
     // continuously from 0 (tube::fadeKnob).
     //
-    // Call it once per control block (the processor does, every 16 host samples, i.e. 16 x the oversampling factor here): besides recomputing the controls
-    // when the knob changed, it moves the running circuit to the new operating point (rebias), as the reference
-    // does at every block start.
-    void setKnob(double knobDb)
+    // Call it once per control block (the processor does, every 16 host samples, i.e. 16 x the oversampling factor
+    // here). It recomputes the controls when the knob changed.
+    // - glideSamples 0 (the reference): the new controls apply at once and the running circuit moves to the new
+    //   operating point (rebias), as the reference does at every block start.
+    // - glideSamples n > 0 (the plugin): the controls move per sample from where they are to the new set, reaching it
+    //   at the n-th following sample, and the circuit follows them per sample (rebias against the moving controls), so
+    //   a fast Drive move has no corner at the block starts. Knob 0 is approached the same way: a move to 0 runs to
+    //   knob 0's controls (wet weight 0, where the kernel returns its input exactly) and becomes the bypass at its
+    //   end. Starting the circuit from rest (leaving knob 0, after a reset) is as with n = 0: it starts at the new
+    //   knob's operating point at once, whatever the model ran before. With the knob held nothing moves: exactly the
+    //   n = 0 output.
+    void setKnob(double knobDb, int glideSamples = 0)
     {
         if (! std::isfinite(knobDb))
             knobDb = 0.0;
-        if (! std::equal_to<double>{}(knobDb, knob))
+        const auto running = ! bypass && ! pendingInit;
+        const auto changed = ! std::equal_to<double>{}(knobDb, knob);
+        if (changed)
         {
             knob = knobDb;
             applyKnob();
+            if (! bypass)
+                glideToBypass = false;
+        }
+        // A move not yet at its end (fewer samples ran than announced) continues from where it has got to.
+        if (changed || glideLeft > 0)
+        {
+            if (glideSamples > 0 && running && bypass) // to knob 0: run to its controls, bypass at the end
+            {
+                bypass = false;
+                pendingInit = false;
+                computeControls(0.0);
+                glideToBypass = true;
+                startGlide(glideSamples);
+            }
+            else if (glideSamples > 0 && running)
+            {
+                startGlide(glideSamples);
+            }
+            else // from rest (leaving knob 0, after a reset) or without a glide: the new controls at once
+            {
+                finishGlide();
+            }
         }
         if (! bypass && ! pendingInit)
         {
@@ -584,6 +623,8 @@ public:
         }
         if (pendingInit)
             initState();
+        if (glideLeft > 0)
+            advanceGlide();
         const auto y = kernel(x);
         if (! std::isfinite(y))
         {
@@ -657,6 +698,7 @@ private:
         double brightMax = 0.0, brightRef = 1.0;
         double gp = 1.0, m = 0.0, bigG = 1.0, gpar = 1.0, gc = 1.0, gs = 1.0, idrive = 1.0, norm = 1.0, ga = 1.0,
                gsa = 1.0, hpp = 0.0, wet = 1.0;
+        double fadeW = 1.0, gentleW = 0.0; // the keys of the fade- and gentle-dependent filters (see blendControls)
     };
 
     const tube::Voicing& params() const { return *data; }
@@ -720,7 +762,13 @@ private:
             return;
         }
         bypass = false;
+        computeControls(k01);
+    }
 
+    // The controls for knob k01 (0..1) into `next`. At k01 = 0 (used only by a move to or from knob 0, see setKnob)
+    // the wet weight is 0 and the kernel returns its input exactly.
+    void computeControls(double k01)
+    {
         const auto& p = params();
         const auto dTaper = tube_detail::interp(k01, p.taperKnob, p.taperDriveDb, p.taperPoints);
         auto m = parallelAmount(p, dTaper);
@@ -822,6 +870,8 @@ private:
             gentleFilterW = wq;
             gentleFilterG = gw;
         }
+        c.fadeW = wq;
+        c.gentleW = gw;
         const auto setStage = [&](StageControls& s, const tube::Stage& src, double rk, double vcm, const OnePole& out)
         {
             s.cin = scaleC(src.cin);
@@ -871,7 +921,6 @@ private:
         c.gsa = gsa;
         c.norm = 1.0 / (c.idrive * c.gc * gs * gIron);
         c.hpp = h;
-        ctl = c;
     }
 
     // Operating point of both valve stages for heavy fraction h (the reference's heavy_k), their quiescent cathode
@@ -1035,6 +1084,138 @@ private:
         st[sNorm] = c.norm;
     }
 
+    // One sample of a control move (setKnob with glideSamples > 0): the controls a fraction further from glideFrom
+    // to next (exactly next at the last sample), and the circuit moved with them. rebias against the moving controls
+    // applies the operating-point and gain moves in per-sample pieces that add up to the block's whole move.
+    void startGlide(int samples)
+    {
+        glideFrom = ctl;
+        glideLeft = glideTotal = samples;
+        startGlideRatios();
+    }
+
+    // The controls land at `next` now; a move to knob 0 becomes the bypass.
+    void finishGlide()
+    {
+        glideLeft = 0;
+        ctl = next;
+        if (glideToBypass)
+        {
+            glideToBypass = false;
+            bypass = true;
+            pendingInit = true;
+        }
+    }
+
+    void advanceGlide()
+    {
+        --glideLeft;
+        if (glideLeft == 0)
+        {
+            const auto toBypass = glideToBypass;
+            finishGlide();
+            if (toBypass) // this last sample runs at wet weight 0 (the input exactly); from the next one, the bypass
+                return;
+        }
+        else
+        {
+            const auto t = static_cast<double>(glideTotal - glideLeft) / static_cast<double>(glideTotal);
+            blendControls(glideFrom, next, t, ctl);
+            // the gains: one constant ratio further than the last sample's
+            const auto gains = gainsOf(ctl), from = gainsOf(glideFrom), to = gainsOf(next);
+            for (size_t i = 0; i < numGains; ++i)
+                *gains[i] = glideRatio[i] > 0.0 ? *gains[i] * glideRatio[i] : *from[i] + (*to[i] - *from[i]) * t;
+        }
+        rebias();
+    }
+
+    // The gains that multiply or divide each other in the kernel (stage drives against the normalisation, the parallel
+    // stage's drive against its make-up). A move takes them geometrically, by one constant ratio per sample, so their
+    // products (e.g. ga x gsa x 1 / (ga x gsa), gc x gs x norm) stay exactly what they are at both ends; moved
+    // linearly, those products would sag mid-block by up to about half a percent at the heavy-end onset (gains move
+    // 15 % per block there), a corner at every block start.
+    static constexpr size_t numGains = 8;
+
+    static std::array<double*, numGains> gainsOf(Controls& c)
+    {
+        return { &c.ga, &c.gsa, &c.gc, &c.gs, &c.norm, &c.gp, &c.gpar, &c.bigG };
+    }
+
+    // Per-sample ratios of the gains for a move from glideFrom to next over glideTotal samples (1 for a gain that does
+    // not move, so it stays exact). The gains are positive; a ratio that is not (never expected) is marked 0 and that
+    // gain moves linearly with the other controls.
+    void startGlideRatios()
+    {
+        const auto a = gainsOf(glideFrom), b = gainsOf(next);
+        for (size_t i = 0; i < numGains; ++i)
+        {
+            const auto r = *b[i] / *a[i];
+            glideRatio[i] = std::equal_to<double>{}(*a[i], *b[i]) ? 1.0
+                          : r > 0.0 && std::isfinite(r)            ? std::pow(r, 1.0 / static_cast<double>(glideTotal))
+                                                                   : 0.0;
+        }
+    }
+
+    // out = a + (b - a) t for the controls that depend on the knob. The rest depend only on the rate, which a move
+    // never changes, so `out` (which started the move as `a`) already holds them. Of the knob-dependent ones, the
+    // fade-dependent filters and stage capacitances are functions of (rate, fadeW) and the gentle-range filters of
+    // (rate, fadeW, gentleW): when those keys are the same at both ends (always in the heavy range) they are left alone.
+    static void blendControls(const Controls& a, const Controls& b, double t, Controls& out)
+    {
+        const auto mix = [t](double x, double y) { return x + (y - x) * t; };
+        const auto onePole = [&](const OnePole& x, const OnePole& y, OnePole& o)
+        {
+            o.b0 = mix(x.b0, y.b0);
+            o.b1 = mix(x.b1, y.b1);
+            o.a1 = mix(x.a1, y.a1);
+        };
+        const auto fadeMoves = ! std::equal_to<double>{}(a.fadeW, b.fadeW);
+        if (fadeMoves)
+        {
+            onePole(a.php, b.php, out.php);
+            onePole(a.b1, b.b1, out.b1);
+            onePole(a.cout, b.cout, out.cout);
+            onePole(a.aout, b.aout, out.aout);
+            onePole(a.lo, b.lo, out.lo);
+            onePole(a.hi, b.hi, out.hi);
+            out.b2 = { mix(a.b2.b0, b.b2.b0), mix(a.b2.b1, b.b2.b1), mix(a.b2.b2, b.b2.b2), mix(a.b2.a1, b.b2.a1),
+                       mix(a.b2.a2, b.b2.a2) };
+            const auto stageFade = [&](const StageControls& x, const StageControls& y, StageControls& o)
+            {
+                o.rsEff = mix(x.rsEff, y.rsEff);
+                o.cin = mix(x.cin, y.cin);
+                o.ck = mix(x.ck, y.ck);
+                onePole(x.out, y.out, o.out);
+            };
+            stageFade(a.a, b.a, out.a);
+            stageFade(a.b, b.b, out.b);
+        }
+        if (fadeMoves || ! std::equal_to<double>{}(a.gentleW, b.gentleW))
+        {
+            onePole(a.emph, b.emph, out.emph);
+            onePole(a.deemph, b.deemph, out.deemph);
+            out.envA = mix(a.envA, b.envA);
+        }
+        const auto stageBias = [&](const StageControls& x, const StageControls& y, StageControls& o)
+        {
+            o.rk = mix(x.rk, y.rk);
+            o.vcm = mix(x.vcm, y.vcm);
+            o.vq = mix(x.vq, y.vq);
+        };
+        stageBias(a.a, b.a, out.a);
+        stageBias(a.b, b.b, out.b);
+        out.m = mix(a.m, b.m);
+        out.hpp = mix(a.hpp, b.hpp);
+        out.wet = mix(a.wet, b.wet);
+        // the gains (gainsOf) are set by advanceGlide. A group on the way between two keys has neither: its key is NaN
+        // (equal to nothing), so a move restarted from here blends it again; finishGlide (ctl = next) restores the keys.
+        constexpr auto between = std::numeric_limits<double>::quiet_NaN();
+        if (fadeMoves)
+            out.fadeW = between;
+        if (fadeMoves || ! std::equal_to<double>{}(a.gentleW, b.gentleW))
+            out.gentleW = between;
+    }
+
     double valve(double vin, int iVc, int iVk, int iOut, const StageControls& s)
     {
         const auto T = ctl.t;
@@ -1161,7 +1342,11 @@ private:
     double knob = 0.0;
     bool bypass = true;
     bool pendingInit = true;
-    Controls next, ctl;
+    Controls next, ctl; // next: the knob's controls; ctl: the ones the kernel runs (next, or on the way to it)
+    Controls glideFrom;
+    int glideLeft = 0, glideTotal = 0;
+    bool glideToBypass = false;
+    std::array<double, numGains> glideRatio {};
     Bias bias;
     bool biasValid = false;
     bool filtersValid = false;

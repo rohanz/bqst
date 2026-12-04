@@ -370,8 +370,8 @@ std::vector<double> runTrajectory(double rate, int block, const Trajectory& t, c
         if (i % static_cast<size_t>(block) == 0)
         {
             const auto k = knobAt(t, rate, i, lead);
-            m.setKnob(k);
             const auto kNext = knobAt(t, rate, i + static_cast<size_t>(block), lead);
+            m.setKnob(kNext, block); // controls move per sample across the block to the next block's knob
             const auto fromDb = slew.advance(bqt::TubeModel::compDbForKnob(k), hostBlock, hostRate);
             const auto toDb = slew.peek(bqt::TubeModel::compDbForKnob(kNext), hostBlock, hostRate);
             ramp.start(static_cast<float>(std::pow(10.0, fromDb / 20.0)), static_cast<float>(std::pow(10.0, toDb / 20.0)),
@@ -451,12 +451,175 @@ void driveTrajectoriesStayClean()
         std::printf("  Drive trajectories @ %.0f Hz (blocks of %d): worst silence %.3g (%.1f dBFS); music: worst peak during "
                     "%+.2f dB, after %+.2f dB\n", r.rate, r.block, worstSilence,
                     20.0 * std::log10(std::fmax(worstSilence, 1.0e-30)), worstDuringDb, worstAfterDb);
-        // Measured (release data, arm64 Release): silence -120.7 dBFS at 44.1 kHz / -120.5 dBFS at 8x (bound -80 dBFS);
-        // music worst peak during +0.52 dB / +0.54 dB, after +0.22 dB / +0.22 dB (bound +1 dB), 44.1 kHz / 8x.
+        // Measured (release data, arm64 Release), 44.1 kHz / 8x, controls glided per sample as the plugin runs them:
+        // silence -102.4 / -102.4 dBFS (bound -80 dBFS); music worst peak during +0.57 / +0.55 dB, after +0.22 / +0.22 dB
+        // (bound +1 dB). With the controls switched once per block (1.4.0): silence -120.7 / -120.5 dBFS, peak during
+        // +0.52 / +0.54 dB.
         check(silenceBad == 0, "silence stays below -80 dBFS for every Drive trajectory");
         check(musicBad == 0, "music under every Drive trajectory: sample peak during and after the move <= 1 dB over the held "
                              "ends");
     }
+}
+
+// Fast Drive moves without control-rate corners. The plugin recomputes the controls once per control block (16 host
+// samples) and moves them per sample across the block (setKnob with a glide length). The ideal is a model whose
+// controls follow the 20 ms-smoothed knob exactly at every sample (setKnob every sample, no glide), which has no block
+// structure at all. A corner left at a block start is a slope change there: it shows up as output curvature (|second
+// difference|) at the samples either side of the block start. Measured: a 110 Hz sine at 1.0 peak (the plugin's 0.4
+// peak at Input +8 dB), Drive jumps 18 -> 6, 6 -> 18, 18 -> 0, 0 -> 9 dB through the 20 ms smoothing, at 48 kHz x 1, 2
+// and 4 (blocks of 16, 32, 64 processing samples), over the 100 ms from the jump.
+// Check: the largest curvature at block starts is at most 1.1 x the ideal's largest curvature anywhere. Measured with
+// the glide at most 1.03 x; switched once per block (setKnob without a glide, the reference's own block behaviour)
+// 9.7-100 x. The largest curvature anywhere is printed too (glide 0.86-1.29 x the ideal): where the knob path or the
+// taper has a slope change (the move's start; the taper's breakpoints, which inside its bridge over Drive 5.5-7.5 dB
+// a 20 ms move crosses within a few samples), the glide's straight path through the block and the ideal's per-sample
+// path differ slightly, mid-block. Those features are in the ideal too (0 -> 9 dB: 0.0014 against 0.0002 held); they are
+// the generated data, not the control rate.
+void driveJumpsHaveNoControlRateCorners()
+{
+    struct Jump
+    {
+        double from, to;
+    };
+    constexpr Jump jumps[] { { 18.0, 6.0 }, { 6.0, 18.0 }, { 18.0, 0.0 }, { 0.0, 9.0 } };
+    constexpr double hostRate = 48000.0;
+    auto worstGlide = 0.0, worstStep = 0.0, worstGlideAnywhere = 0.0;
+    for (const int factor : { 1, 2, 4 })
+    {
+        const auto rate = hostRate * factor;
+        const auto block = static_cast<size_t>(16 * factor);
+        const auto jumpAt = block * static_cast<size_t>(rate * 0.5 / static_cast<double>(block));
+        const auto n = jumpAt + static_cast<size_t>(rate * 0.1);
+        const auto ramp = 0.02 * rate;
+        for (const auto& j : jumps)
+        {
+            const auto knob = [&](size_t i)
+            {
+                return i <= jumpAt ? j.from
+                                   : j.from + (j.to - j.from) * std::min(static_cast<double>(i - jumpAt) / ramp, 1.0);
+            };
+            // mode 0: per-sample controls (the ideal), 1: glide across each block, 2: switched once per block.
+            // anywhere: largest curvature over the window; atStarts: at the samples either side of a block start.
+            double anywhere[3] {}, atStarts[3] {};
+            for (int mode = 0; mode < 3; ++mode)
+            {
+                bqt::TubeModel m;
+                m.prepare(rate);
+                m.reset();
+                double y0 = 0.0, y1 = 0.0;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    if (mode == 0)
+                        m.setKnob(knob(i));
+                    else if (i % block == 0)
+                    {
+                        if (mode == 1)
+                            m.setKnob(knob(i + block), static_cast<int>(block));
+                        else
+                            m.setKnob(knob(i));
+                    }
+                    const auto y = m.process(std::sin(2.0 * bqt::tube_detail::pi * 110.0 * static_cast<double>(i) / rate));
+                    if (i > jumpAt + 1) // curvature centred on sample i - 1
+                    {
+                        const auto c = std::isfinite(y) ? std::fabs(y - 2.0 * y1 + y0) : INFINITY;
+                        anywhere[mode] = std::fmax(anywhere[mode], c);
+                        const auto centre = (i - 1) % block;
+                        if (centre == 0 || centre == block - 1)
+                            atStarts[mode] = std::fmax(atStarts[mode], c);
+                    }
+                    y0 = y1;
+                    y1 = y;
+                }
+            }
+            const auto glide = atStarts[1] / anywhere[0], step = atStarts[2] / anywhere[0];
+            worstGlide = std::fmax(worstGlide, glide);
+            worstStep = std::fmax(worstStep, step);
+            worstGlideAnywhere = std::fmax(worstGlideAnywhere, anywhere[1] / anywhere[0]);
+            std::printf("  Drive jump %4.1f -> %4.1f dB @ %.0f Hz: ideal (per-sample controls) curvature %.5f; at block "
+                        "starts glided %.2f x, switched per block %.2f x; anywhere glided %.2f x\n",
+                        j.from, j.to, rate, anywhere[0], glide, step, anywhere[1] / anywhere[0]);
+        }
+    }
+    std::printf("  Drive jumps: worst at block starts glided %.2f x, switched per block %.2f x the ideal; anywhere "
+                "glided %.2f x\n", worstGlide, worstStep, worstGlideAnywhere);
+    check(worstGlide <= 1.1, "a fast Drive move leaves no corner at the control-block starts (glided controls)");
+}
+
+// With the knob held, setKnob with a glide length (the plugin) is exactly setKnob without (the reference): nothing
+// moves, bit for bit, at every rate the plugin runs and across the whole knob, including the fade and the heavy end.
+void heldKnobIsUnchangedByTheGlide()
+{
+    bool identical = true;
+    struct Setting
+    {
+        double hostRate;
+        int factor;
+    };
+    for (const auto& setting : { Setting { 44100.0, 1 }, Setting { 48000.0, 2 }, Setting { 48000.0, 4 }, Setting { 44100.0, 8 } })
+        for (const auto knob : { 0.5, 1.8, 4.0, 6.5, 9.0, 13.0, 18.0 })
+        {
+            const auto rate = setting.hostRate * setting.factor;
+            const auto block = static_cast<size_t>(16 * setting.factor);
+            bqt::TubeModel plain, glided;
+            for (auto* m : { &plain, &glided })
+            {
+                m->prepare(rate);
+                m->reset();
+                m->setKnob(knob);
+            }
+            for (size_t i = 0; i < static_cast<size_t>(rate * 0.2); ++i)
+            {
+                if (i > 0 && i % block == 0)
+                {
+                    plain.setKnob(knob);
+                    glided.setKnob(knob, static_cast<int>(block));
+                }
+                const auto x = 0.9 * std::sin(2.0 * bqt::tube_detail::pi * 110.0 * static_cast<double>(i) / rate)
+                             + 0.3 * std::sin(2.0 * bqt::tube_detail::pi * 3100.0 * static_cast<double>(i) / rate);
+                identical = identical && std::equal_to<double>{}(plain.process(x), glided.process(x));
+            }
+        }
+    check(identical, "with the knob held the glided controls give bit-identical output to the reference path");
+}
+
+// After reset() the output depends only on what comes next, not on what the model ran before (prior knob held, moving,
+// or 0), with or without a glide on the next setKnob.
+void resetForgetsTheHistory()
+{
+    const double rate = 48000.0;
+    const int block = 16;
+    const auto run = [&](double prior, double priorNext, double knob, int glide)
+    {
+        bqt::TubeModel m;
+        m.prepare(rate);
+        m.reset();
+        std::vector<double> out;
+        // prior knob held for 2000 samples, then ramping to priorNext over 2000; stopped half-way through a block
+        for (int i = 0; i < 3000; ++i)
+        {
+            if (i % block == 0)
+                m.setKnob(prior + (priorNext - prior) * std::clamp((i - 2000) / 2000.0, 0.0, 1.0), block);
+            m.process(0.4 * std::sin(2.0 * bqt::tube_detail::pi * 110.0 * i / rate));
+        }
+        m.reset();
+        for (int i = 0; i < 4000; ++i)
+        {
+            if (i % block == 0)
+                m.setKnob(knob, glide);
+            out.push_back(m.process(0.4 * std::sin(2.0 * bqt::tube_detail::pi * 110.0 * i / rate)));
+        }
+        return out;
+    };
+    bool same = true;
+    for (const auto knob : { 0.9, 6.5, 12.0 })
+        for (const auto glide : { 0, block })
+        {
+            const auto reference = run(0.0, 0.0, knob, glide);
+            for (const auto& [prior, priorNext] : { std::pair { 12.0, 12.0 }, std::pair { 6.0, 6.0 }, std::pair { knob, knob },
+                                                    std::pair { 18.0, 0.0 }, std::pair { 3.0, 14.0 } })
+                same = same && run(prior, priorNext, knob, glide) == reference;
+        }
+    check(same, "after reset() the output does not depend on what the model ran before");
 }
 
 // The plugin recomputes the autogain every 16 host samples from the 20 ms-smoothed drive and, for Tube, ramps it
@@ -1106,6 +1269,9 @@ int main(int argc, char** argv)
     guidedBisectionsAreExact();
     heldAutoGainIsTheTableValue();
     autoGainStepsAreSmall();
+    driveJumpsHaveNoControlRateCorners();
+    heldKnobIsUnchangedByTheGlide();
+    resetForgetsTheHistory();
     driveTrajectoriesStayClean();
     if (failures == 0)
         std::printf("All Tube model tests passed.\n");

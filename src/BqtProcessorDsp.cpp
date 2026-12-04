@@ -611,7 +611,9 @@ void BqtAudioProcessor::processSide(float* samples, int numSamples, int sideInde
                     // previous ramp's end point exactly.
                     const auto from = tubeRamp.started ? tubeRamp.target : static_cast<float>(std::pow(10.0, fromDb / 20.0));
                     tubeRamp.start(from, static_cast<float>(std::pow(10.0, toDb / 20.0)), tubeControlInterval);
-                    tubeModels[smoothIndex].setKnob(static_cast<double>(drive) * 18.0);
+                    // The model's controls move the same way: per sample across this block, to the Drive predicted
+                    // for the next block's start (with the Drive held: exactly the held value, nothing moves).
+                    tubeModels[smoothIndex].setKnob(static_cast<double>(driveNext) * 18.0, tubeControlInterval);
                 }
                 if (++tubeRamp.phase == tubeControlInterval)
                     tubeRamp.phase = 0;
